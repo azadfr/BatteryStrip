@@ -1,0 +1,119 @@
+# 电量托盘（Windows 10）
+
+![界面预览](preview.png)
+
+[查看透明条子局部预览](preview-strip.png)（示意图，非 Windows 实机截图）
+
+一个常驻在 Windows 任务栏通知区域左侧的轻量设备电量条。显示窗口是独立的透明 overlay，不向 Explorer 注册托盘图标槽位；程序本身只创建一个控制用通知区图标，用来打开设置和退出。
+
+> 当前交付状态：源码、配置模板、PyInstaller 单文件/onedir spec、Windows 构建脚本、CI 工作流、文档和预览图已包含。此项目是在 Linux 环境生成的，不能在此处产出可运行的 Windows PE EXE；请在 Windows 10/11 x64 或 GitHub Actions 的 Windows runner 上执行 `build_windows.ps1`。不会把 Linux ELF 改名为 `.exe`。
+
+## 功能
+
+- 六个独立设备槽位：鼠标、键盘、Xbox、DS5、耳机、麦克风。Xbox 和 DS5 是完全独立的开关。
+- 透明、置顶、无焦点、鼠标点击穿透；定位在主屏 `TrayNotifyWnd` 左侧，不占用 Explorer 的托盘图标槽位。
+- 每项为白色 18px 剪影图标 + 14px Bold 百分比；图标/文字间距 4px，项间距 15px，左边距 5px、右边距 15px。
+- 电量颜色静态绘制：低于 15% 黄色并描边；15–20% 黄色；20–50% 橙色；其余白色。不闪烁，不为低电量高亮创建定时器。
+- 鼠标悬停时在对应项上方显示气泡；默认固定在整项中央，不跟随光标。跨项时立即切换文本。屏幕边缘自动调整位置。
+- 气泡跟随鼠标、补充说明、鼠标/键盘独立的上次读数时间开关均默认关闭。
+- 全屏前台窗口时隐藏 overlay 并暂停新一轮采集；退出全屏立即补读。Explorer 桌面、任务栏、开始菜单和任务视图进程被排除。
+- 空闲超过 5 分钟时跳过采集；重新活动后立即补读。
+- 快速采集与慢速 PnP/Bluetooth GATT 采集分离；慢速任务在独立 QThread 中运行，不阻塞快速采集和 UI。HID 枚举结果缓存 2 秒。
+- 首次绘制优先读取 `last_devices.json` 快照，再异步更新硬件数据。
+- 六行设备设置支持独立勾选和 ↑ / ↓ 排序；刷新间隔 10–300 秒，默认 60 秒。
+- 所有设置立即写入程序目录的 `config.json`。
+- 开机自启同时设置用户 Startup 文件夹快捷方式和 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，两者都带 `--silent`。单实例互斥量在创建 QApplication 前检查，避免双入口重复启动和第二次闪窗。
+- 命令行：`--silent`、`--once`、`--snap <png>`、`--no-activate`、`--settings`。
+- 日志 `电量托盘.log`、配置 `config.json`、快照 `last_devices.json` 都位于 EXE 同目录；源码运行时则位于项目根目录。
+- 不需要管理员权限；不修改系统级注册表，不安装驱动。
+
+## 设备数据来源与边界
+
+| 设备 | 连接状态 | 电量来源 | 说明 |
+|---|---|---|---|
+| 鼠标 / 键盘 | HID 枚举 | 标准 BLE Battery Service（0x180F / 0x2A19） | 有线设备显示 USB；没有标准电量服务时显示电量未知，不猜测厂商私有协议。 |
+| Xbox | XInput | XInput 电池等级 | XInput 只返回 EMPTY / LOW / MEDIUM / FULL 四档范围，不是精确百分比；条子用区间中点显示 `≈`，补充说明会注明估算。USB 有线控制器显示 USB。 |
+| DS5 | Sony DualSense HID | 输入报告状态字节 | 使用只读 HID 输入报告；按设备报告的 10% 档位中点换算并标记 `≈`。蓝牙 HID 访问受驱动/其他程序占用情况影响。 |
+| 耳机 / 麦克风 | Windows AudioEndpoint PnP | 标准 BLE Battery Service（如设备提供） | 耳机和麦克风端点独立识别；传统蓝牙音频若不暴露标准电池服务，只显示连接状态/电量未知。 |
+
+**明确不支持**：罗技设备；耳机音效模式读取；任何依赖厂商私有/独占通道的假电量实现。不会添加音效模式开关，也不会把耳机模式写成可读状态。
+
+> 电量百分比是否可读取决于设备固件、Windows 驱动、连接类型和 BLE GATT 服务是否可访问。Windows HID 没有覆盖所有品牌外设的统一精确电量接口。未暴露电量的设备会显示 `USB` 或 `电量未知`，不会用上一次其他设备的值冒充。
+
+## 运行
+
+推荐把程序解压到当前用户可写的目录（例如下载或文档目录），使用普通用户权限运行。推荐使用 onedir 版，启动时无需先解压 onefile 临时目录：
+
+1. 解压 `BatteryStrip-onedir.zip`。
+2. 双击 `BatteryStrip.exe`，无需管理员权限。
+3. 通知区只出现一个程序控制图标；右键选择“设置”可调整设备开关、顺序和刷新间隔。
+4. 关闭设置窗口不会退出程序；通知区菜单中选择“退出”才会结束。
+
+也可以双击单文件版 `BatteryStrip.exe`。onefile 首次启动通常比 onedir 多一步解压，不能承诺 600ms 启动目标。
+
+## 命令行
+
+```powershell
+# 静默启动
+BatteryStrip.exe --silent
+
+# 打印六类读数并退出（慢速 PnP/BLE 读数使用上次快照）
+BatteryStrip.exe --once
+
+# 将当前快照绘制为透明 PNG
+BatteryStrip.exe --snap .\strip.png
+
+# 已有实例时不唤起设置窗口
+BatteryStrip.exe --no-activate
+
+# 启动后打开设置
+BatteryStrip.exe --settings
+```
+
+`--once` 输出六类状态；若需要新鲜的耳机/麦克风/BLE 数据，先让常驻程序完成一次后台慢速扫描。
+
+## 本地构建 Windows EXE
+
+要求 Windows 10/11 x64、Python 3.12 x64。构建依赖只安装在项目内的 `.build-venv`，不污染系统 Python。
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\build_windows.ps1
+```
+
+构建产物：
+
+- `dist\onefile\BatteryStrip.exe`
+- `dist\onedir\BatteryStrip\BatteryStrip.exe`
+- `release\BatteryStrip-onefile.zip`
+- `release\BatteryStrip-onedir.zip`
+
+spec 文件：`BatteryStrip-onefile.spec`、`BatteryStrip-onedir.spec`。也可以推送到 GitHub 仓库，在 Actions 中运行 `Windows EXE Build` 工作流并下载构建 ZIP。
+
+## 目录中的运行时文件
+
+```text
+BatteryStrip.exe
+config.json
+last_devices.json
+电量托盘.log
+```
+
+配置缺失时从内置默认值初始化。修改配置建议通过设置窗口完成；程序写文件使用临时文件 + 原子替换。
+
+## 性能说明
+
+- UI 常驻不做轮询式鼠标跟随；默认气泡固定到槽位。鼠标移动由 `WH_MOUSE_LL` 钩子事件驱动。
+- 主刷新时钟为 500ms，仅用于检查全屏/空闲状态和是否到刷新周期；采集间隔按设置值执行。
+- HID 枚举缓存 2 秒；Xbox XInput 与 HID 快速读取在独立快速 worker 中。
+- PnP PowerShell 查询和 BLE 扫描/GATT 读取位于另一个后台 worker。主线程不等待该 worker。
+- 快照先画保证启动时有上次读数；新设备第一次慢速 GATT 读取可能超过 2 秒，不能对所有蓝牙设备承诺 2 秒内齐全。
+- 0.2% CPU、60–70MB 内存和 600ms 首次显示是目标值，不是当前 Linux 环境下的实测数据。需要在目标 Windows 机器上用任务管理器/Process Explorer 验收；onefile 启动时间尤其受磁盘和杀毒软件影响。
+
+## 测试
+
+```powershell
+.build-venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+当前环境无法替代真实 Windows 外设、全屏窗口、任务栏 DPI、蓝牙栈和自启双入口测试。请按 `使用说明.md` 中的验收清单在 Windows 上验证。

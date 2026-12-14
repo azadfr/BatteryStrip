@@ -1,0 +1,32 @@
+name: Windows EXE Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '**.py'
+      - '*.spec'
+      - '*.txt'
+      - '*.ps1'
+      - 'config.default.json'
+      - '.github/workflows/windows-build.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Build both Windows packages
+        shell: powershell
+        run: .\build_windows.ps1
+      - name: Upload release packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryStrip-Windows-x64
+          path: release/*.zip
+          if-no-files-found: error

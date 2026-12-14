@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "enabled": {
+    "mouse": true,
+    "keyboard": true,
+    "xbox": true,
+    "ds5": true,
+    "headset": true,
+    "microphone": true
+  },
+  "order": ["mouse", "keyboard", "xbox", "ds5", "headset", "microphone"],
+  "refresh_interval": 60,
+  "bubble_follow_mouse": false,
+  "bubble_extra_info": false,
+  "show_last_read": {
+    "mouse": false,
+    "keyboard": false
+  },
+  "low_battery_outline": true,
+  "controllers_only_when_connected": false,
+  "autostart": false
+}

@@ -1,0 +1,10 @@
+.build-venv/
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+release/
+config.json
+last_devices.json
+电量托盘.log*
