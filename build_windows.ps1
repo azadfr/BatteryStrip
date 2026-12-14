@@ -1,64 +1,126 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
-$ErrorActionPreference = 'Stop'
-$Project = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location $Project
 
+$ErrorActionPreference = 'Stop'
+$Project = $PSScriptRoot
+Set-Location -LiteralPath $Project
+
+# Keep all build dependencies inside this project directory.
 $Venv = Join-Path $Project '.build-venv'
-if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) {
+$Python = Join-Path $Venv 'Scripts\python.exe'
+
+if (-not (Test-Path -LiteralPath $Python)) {
+    if (Test-Path -LiteralPath $Venv) {
+        Remove-Item -LiteralPath $Venv -Recurse -Force
+    }
+
     if (Get-Command py.exe -ErrorAction SilentlyContinue) {
         & py.exe -3.12 -m venv $Venv
-    } else {
+    }
+    else {
         & python.exe -m venv $Venv
     }
-}
-$Python = Join-Path $Venv 'Scripts\python.exe'
-if (-not (Test-Path $Python)) { throw "找不到构建 Python：$Python" }
 
-Write-Host '[1/6] 安装依赖到项目本地 .build-venv（不会写入系统 Python）'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to create the local Python virtual environment.'
+    }
+}
+
+if (-not (Test-Path -LiteralPath $Python)) {
+    throw ('Python executable not found: ' + $Python)
+}
+
+Write-Host '[1/6] Installing build dependencies into .build-venv'
 & $Python -m pip install --upgrade pip
-& $Python -m pip install -r requirements-build.txt
-if ($LASTEXITCODE -ne 0) { throw '依赖安装失败' }
+if ($LASTEXITCODE -ne 0) { throw 'Failed to upgrade pip.' }
 
-Write-Host '[2/6] 运行单元测试'
-& $Python -m unittest discover -s tests -v
-if ($LASTEXITCODE -ne 0) { throw '单元测试失败' }
+& $Python -m pip install -r (Join-Path $Project 'requirements-build.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Failed to install build dependencies.' }
 
-Write-Host '[3/6] 清理旧构建目录'
-Remove-Item -Recurse -Force (Join-Path $Project 'build') -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force (Join-Path $Project 'dist') -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force (Join-Path $Project 'dist\onefile') | Out-Null
-New-Item -ItemType Directory -Force (Join-Path $Project 'dist\onedir') | Out-Null
+Write-Host '[2/6] Running unit tests'
+& $Python -m unittest discover -s (Join-Path $Project 'tests') -v
+if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
 
-Write-Host '[4/6] 构建单文件版'
-& $Python -m PyInstaller --clean --noconfirm --distpath (Join-Path $Project 'dist\onefile') --workpath (Join-Path $Project 'build\onefile') BatteryStrip-onefile.spec
-if ($LASTEXITCODE -ne 0) { throw '单文件版构建失败' }
-
-Write-Host '[5/6] 构建 onedir 运行版'
-& $Python -m PyInstaller --clean --noconfirm --distpath (Join-Path $Project 'dist\onedir') --workpath (Join-Path $Project 'build\onedir') BatteryStrip-onedir.spec
-if ($LASTEXITCODE -ne 0) { throw 'onedir 版构建失败' }
-
-Write-Host '[6/6] 组装交付 ZIP'
+Write-Host '[3/6] Preparing build directories'
+$BuildDir = Join-Path $Project 'build'
+$DistDir = Join-Path $Project 'dist'
 $Release = Join-Path $Project 'release'
-Remove-Item -Recurse -Force $Release -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $Release | Out-Null
-$Docs = @('README.md', '使用说明.md', 'CHANGELOG.md', 'config.default.json')
-$OneFileStage = Join-Path $Project 'build\release-onefile'
-$OneDirStage = Join-Path $Project 'build\release-onedir'
-New-Item -ItemType Directory -Force $OneFileStage | Out-Null
-New-Item -ItemType Directory -Force $OneDirStage | Out-Null
-Copy-Item (Join-Path $Project 'dist\onefile\BatteryStrip.exe') $OneFileStage
-Copy-Item (Join-Path $Project 'dist\onedir\BatteryStrip\*') $OneDirStage -Recurse
-foreach ($Doc in $Docs) {
-    Copy-Item (Join-Path $Project $Doc) $OneFileStage
-    Copy-Item (Join-Path $Project $Doc) $OneDirStage
+
+foreach ($PathToClean in @($BuildDir, $DistDir, $Release)) {
+    if (Test-Path -LiteralPath $PathToClean) {
+        Remove-Item -LiteralPath $PathToClean -Recurse -Force
+    }
 }
-Copy-Item (Join-Path $Project 'config.default.json') (Join-Path $OneFileStage 'config.json')
-Copy-Item (Join-Path $Project 'config.default.json') (Join-Path $OneDirStage 'config.json')
-Copy-Item (Join-Path $Project 'preview.png') $OneFileStage -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $Project 'preview.png') $OneDirStage -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $Project 'preview-strip.png') $OneFileStage -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $Project 'preview-strip.png') $OneDirStage -ErrorAction SilentlyContinue
+
+$OneFileDist = Join-Path $DistDir 'onefile'
+$OneDirDist = Join-Path $DistDir 'onedir'
+New-Item -ItemType Directory -Path $OneFileDist -Force | Out-Null
+New-Item -ItemType Directory -Path $OneDirDist -Force | Out-Null
+
+Write-Host '[4/6] Building the onefile executable'
+& $Python -m PyInstaller --clean --noconfirm `
+    --distpath $OneFileDist `
+    --workpath (Join-Path $BuildDir 'onefile') `
+    (Join-Path $Project 'BatteryStrip-onefile.spec')
+if ($LASTEXITCODE -ne 0) { throw 'The onefile PyInstaller build failed.' }
+
+Write-Host '[5/6] Building the onedir executable'
+& $Python -m PyInstaller --clean --noconfirm `
+    --distpath $OneDirDist `
+    --workpath (Join-Path $BuildDir 'onedir') `
+    (Join-Path $Project 'BatteryStrip-onedir.spec')
+if ($LASTEXITCODE -ne 0) { throw 'The onedir PyInstaller build failed.' }
+
+$OneFileExe = Join-Path $OneFileDist 'BatteryStrip.exe'
+$OneDirExe = Join-Path $OneDirDist 'BatteryStrip\BatteryStrip.exe'
+if (-not (Test-Path -LiteralPath $OneFileExe)) {
+    throw ('Onefile executable was not created: ' + $OneFileExe)
+}
+if (-not (Test-Path -LiteralPath $OneDirExe)) {
+    throw ('Onedir executable was not created: ' + $OneDirExe)
+}
+
+Write-Host '[6/6] Packaging release ZIP files'
+New-Item -ItemType Directory -Path $Release -Force | Out-Null
+$OneFileStage = Join-Path $BuildDir 'release-onefile'
+$OneDirStage = Join-Path $BuildDir 'release-onedir'
+New-Item -ItemType Directory -Path $OneFileStage -Force | Out-Null
+New-Item -ItemType Directory -Path $OneDirStage -Force | Out-Null
+
+Copy-Item -LiteralPath $OneFileExe -Destination $OneFileStage -Force
+Copy-Item -Path (Join-Path (Join-Path $OneDirDist 'BatteryStrip') '*') -Destination $OneDirStage -Recurse -Force
+
+$Docs = @('README.md', 'CHANGELOG.md', 'config.default.json')
+foreach ($Doc in $Docs) {
+    $Source = Join-Path $Project $Doc
+    if (-not (Test-Path -LiteralPath $Source)) {
+        throw ('Required release file is missing: ' + $Source)
+    }
+    Copy-Item -LiteralPath $Source -Destination $OneFileStage -Force
+    Copy-Item -LiteralPath $Source -Destination $OneDirStage -Force
+}
+
+# Include all Markdown guides without embedding non-ASCII file names in this script.
+foreach ($DocFile in (Get-ChildItem -LiteralPath $Project -File -Filter '*.md')) {
+    Copy-Item -LiteralPath $DocFile.FullName -Destination $OneFileStage -Force
+    Copy-Item -LiteralPath $DocFile.FullName -Destination $OneDirStage -Force
+}
+
+Copy-Item -LiteralPath (Join-Path $Project 'config.default.json') -Destination (Join-Path $OneFileStage 'config.json') -Force
+Copy-Item -LiteralPath (Join-Path $Project 'config.default.json') -Destination (Join-Path $OneDirStage 'config.json') -Force
+
+foreach ($ImageName in @('preview.png', 'preview-strip.png')) {
+    $ImagePath = Join-Path $Project $ImageName
+    if (Test-Path -LiteralPath $ImagePath) {
+        Copy-Item -LiteralPath $ImagePath -Destination $OneFileStage -Force
+        Copy-Item -LiteralPath $ImagePath -Destination $OneDirStage -Force
+    }
+}
+
 Compress-Archive -Path (Join-Path $OneFileStage '*') -DestinationPath (Join-Path $Release 'BatteryStrip-onefile.zip') -Force
+if ($LASTEXITCODE -ne 0) { throw 'Failed to create BatteryStrip-onefile.zip.' }
+
 Compress-Archive -Path (Join-Path $OneDirStage '*') -DestinationPath (Join-Path $Release 'BatteryStrip-onedir.zip') -Force
-Write-Host "构建完成：$Release"
+if ($LASTEXITCODE -ne 0) { throw 'Failed to create BatteryStrip-onedir.zip.' }
+
+Write-Host ('[OK] Build complete. Release files are in: ' + $Release)
