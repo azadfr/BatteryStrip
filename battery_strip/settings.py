@@ -61,7 +61,6 @@ class SettingsDialog(QDialog):
             ("bubble_extra_info", "气泡附带补充说明"),
             ("show_last_read.mouse", "显示鼠标上次读数时间"),
             ("show_last_read.keyboard", "显示键盘上次读数时间"),
-            ("low_battery_outline", "低于 15% 黄字描边"),
             ("controllers_only_when_connected", "手柄仅在连接时显示"),
             ("autostart", "开机自启（双入口）"),
         ]
@@ -70,6 +69,25 @@ class SettingsDialog(QDialog):
             checkbox.toggled.connect(lambda checked, k=key: self._option_changed(k, checked))
             self.option_checks[key] = checkbox
             grid.addWidget(checkbox, index // 2, index % 2)
+
+        low_battery_row = QHBoxLayout()
+        self.low_battery_check = QCheckBox("启用低电量黄字描边")
+        self.low_battery_check.toggled.connect(
+            lambda checked: self._option_changed("low_battery_outline", checked)
+        )
+        self.option_checks["low_battery_outline"] = self.low_battery_check
+        low_battery_row.addWidget(self.low_battery_check)
+        low_battery_row.addSpacing(8)
+        low_battery_row.addWidget(QLabel("电量低于"))
+        self.low_battery_threshold_spin = QSpinBox()
+        self.low_battery_threshold_spin.setRange(20, 100)
+        self.low_battery_threshold_spin.setSuffix("%")
+        self.low_battery_threshold_spin.setFixedWidth(82)
+        self.low_battery_threshold_spin.valueChanged.connect(self._low_battery_threshold_changed)
+        low_battery_row.addWidget(self.low_battery_threshold_spin)
+        low_battery_row.addWidget(QLabel("时触发（最低20%）"))
+        low_battery_row.addStretch(1)
+        root.addLayout(low_battery_row)
 
         refresh_row = QHBoxLayout()
         refresh_row.addWidget(QLabel("刷新间隔"))
@@ -139,6 +157,9 @@ class SettingsDialog(QDialog):
             checkbox.blockSignals(True)
             checkbox.setChecked(bool(value))
             checkbox.blockSignals(False)
+        self.low_battery_threshold_spin.blockSignals(True)
+        self.low_battery_threshold_spin.setValue(int(cfg.get("low_battery_threshold", 20)))
+        self.low_battery_threshold_spin.blockSignals(False)
         self.refresh_spin.blockSignals(True)
         self.refresh_spin.setValue(int(cfg.get("refresh_interval", 60)))
         self.refresh_spin.blockSignals(False)
@@ -174,6 +195,10 @@ class SettingsDialog(QDialog):
             self.option_checks[key].blockSignals(True)
             self.option_checks[key].setChecked(previous)
             self.option_checks[key].blockSignals(False)
+
+    def _low_battery_threshold_changed(self, value: int) -> None:
+        self.store.set("low_battery_threshold", max(20, min(100, int(value))))
+        self._notify_changed()
 
     def _refresh_changed(self, value: int) -> None:
         self.store.set("refresh_interval", int(value))

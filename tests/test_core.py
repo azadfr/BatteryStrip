@@ -15,7 +15,8 @@ from battery_strip.atk_battery import (
 )
 from battery_strip.collectors import FastCollector, _classify_hid, parse_dualsense_report
 from battery_strip.config import ConfigStore, DEFAULT_CONFIG
-from battery_strip.models import DeviceReading, empty_readings, readings_from_json, readings_to_json
+from battery_strip.models import (DeviceReading, battery_text_style, empty_readings,
+                                   readings_from_json, readings_to_json)
 from battery_strip.windows_battery import classify_audio_endpoints, windows_hfp_readings, scan_windows_pnp, PNP_TIMEOUT_SECONDS
 
 
@@ -57,6 +58,30 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(store.data["order"], ["ds5", "xbox", "mouse", "keyboard", "headset", "microphone"])
             self.assertFalse(store.data["enabled"]["xbox"])
             self.assertTrue(store.data["enabled"]["ds5"])
+
+    def test_low_battery_threshold_defaults_and_is_clamped_to_minimum_20(self):
+        self.assertEqual(DEFAULT_CONFIG["low_battery_threshold"], 20)
+        self.assertEqual(ConfigStore.__name__, "ConfigStore")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"low_battery_threshold": 5}), encoding="utf-8")
+            store = ConfigStore(path)
+            self.assertEqual(store.data["low_battery_threshold"], 20)
+            migrated = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(migrated["low_battery_threshold"], 20)
+            store.set("low_battery_threshold", 35)
+            self.assertEqual(store.data["low_battery_threshold"], 35)
+            store.set("low_battery_threshold", 120)
+            self.assertEqual(store.data["low_battery_threshold"], 100)
+
+    def test_low_battery_color_and_outline_follow_custom_threshold(self):
+        config = {"low_battery_outline": True, "low_battery_threshold": 30}
+        self.assertEqual(battery_text_style(29, config), ("#FFC400", True))
+        self.assertEqual(battery_text_style(30, config), ("#FF9F43", False))
+        self.assertEqual(battery_text_style(50, config), ("#FF9F43", False))
+        self.assertEqual(battery_text_style(51, config), ("#FFFFFF", False))
+        self.assertEqual(battery_text_style(19, {"low_battery_threshold": 10}), ("#FFC400", True))
+        self.assertEqual(battery_text_style(25, {"low_battery_outline": False, "low_battery_threshold": 30}), ("#FFC400", False))
 
 
 class DualSenseParserTests(unittest.TestCase):
@@ -222,6 +247,30 @@ class WindowsBluetoothBatteryTests(unittest.TestCase):
         self.assertTrue(result["headset"]["connected"])
         self.assertEqual(result["headset"]["source"], "Windows HFP Battery Property")
         self.assertFalse(result["headset"]["charging"])
+
+    def test_bose_qc35_aliases_are_recognized_and_normalized(self):
+        from battery_strip.audio_names import is_bose_qc35_name, normalize_audio_device_name
+        self.assertTrue(is_bose_qc35_name("Bose QC35 Hands-Free AG"))
+        self.assertTrue(is_bose_qc35_name("Bose QuietComfort 35 II Stereo"))
+        self.assertEqual(normalize_audio_device_name("Bose QC35 Hands-Free AG"), "Bose QC35")
+        self.assertEqual(normalize_audio_device_name("Bose QuietComfort 35 II Stereo"), "Bose QC35 II")
+
+    def test_bose_qc35_stereo_endpoint_is_classified_as_headset(self):
+        result = classify_audio_endpoints([{
+            "name": "Bose QuietComfort 35 Stereo",
+            "id": r"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}",
+        }])
+        self.assertEqual(result["headset"]["name"], "Bose QC35")
+        self.assertEqual(result["headset"]["transport"], "蓝牙")
+
+    def test_bose_qc35_hfp_battery_is_reported(self):
+        result = windows_hfp_readings([{
+            "name": "Bose QC35 Hands-Free AG",
+            "id": r"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}",
+            "percent": 50,
+        }])
+        self.assertEqual(result["headset"]["name"], "Bose QC35")
+        self.assertEqual(result["headset"]["percent"], 50)
 
 
 

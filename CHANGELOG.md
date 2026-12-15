@@ -8,6 +8,13 @@
 
 # 更新日志
 
+## v0.1.5
+
+- 设置中新增低电量黄字描边阈值，范围20%–100%，默认20%；配置加载和保存都会将低于20%的值钳制为20%。
+- 保留低电量描边总开关，阈值修改即时写入 config.json 并即时生效。
+- 增加 Bose QC35 / QuietComfort 35 / QC35 II 名称识别与规范化，沿用 Windows 经典蓝牙 HFP 电量属性，不使用厂商私有协议。
+- 扩展 Bose QC35 Stereo 端点识别及 HFP 电量映射测试。
+
 ## 0.1.3 — 蓝牙连接状态与常驻更新（待 Windows 验证）
 
 - 使用 Windows 原生 BluetoothFindFirstDevice / CfgMgr32 查询已连接经典蓝牙设备及 HFP 电量属性，按远端地址匹配，排除历史配对设备。

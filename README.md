@@ -13,7 +13,7 @@
 - 六个独立设备槽位：鼠标、键盘、Xbox、DS5、耳机、麦克风。Xbox 和 DS5 是完全独立的开关。
 - 透明、置顶、无焦点、鼠标点击穿透；定位在主屏 `TrayNotifyWnd` 左侧，不占用 Explorer 的托盘图标槽位。
 - 每项为白色 18px 剪影图标 + 14px Bold 百分比；图标/文字间距 4px，项间距 15px，左边距 5px、右边距 15px。
-- 电量颜色静态绘制：低于 15% 黄色并描边；15–20% 黄色；20–50% 橙色；其余白色。不闪烁，不为低电量高亮创建定时器。
+- 电量颜色静态绘制：低于用户设置阈值（20–100%，默认20%）时黄色并描边；20–50% 橙色；其余白色。不闪烁，不为低电量高亮创建定时器。
 - 鼠标悬停时在对应项上方显示气泡；默认固定在整项中央，不跟随光标。跨项时立即切换文本。屏幕边缘自动调整位置。
 - 气泡跟随鼠标、补充说明、鼠标/键盘独立的上次读数时间开关均默认关闭。
 - 全屏前台窗口时隐藏 overlay 并暂停新一轮采集；退出全屏立即补读。Explorer 桌面、任务栏、开始菜单和任务视图进程被排除。
@@ -34,7 +34,7 @@
 | 鼠标 / 键盘 | HID 枚举 | 标准 BLE Battery Service（0x180F / 0x2A19）；已验证型号的只读厂商 HID 电量查询 | NK mouse NANO `373B:1216` 仅在唯一 `FF05:0001`、输入/输出报告均为 64 字节时使用 ATK BITMOUSE 电量查询；其他未知设备不发送厂商命令。鼠标接收器的辅助键盘接口不会被误判为独立键盘。 |
 | Xbox | XInput | XInput 电池等级 | XInput 只返回 EMPTY / LOW / MEDIUM / FULL 四档范围，不是精确百分比；条子用区间中点显示 `≈`，补充说明会注明估算。USB 有线控制器显示 USB。 |
 | DS5 | Sony DualSense HID | 输入报告状态字节 | 使用只读 HID 输入报告；按设备报告的 10% 档位中点换算并标记 `≈`。蓝牙 HID 访问受驱动/其他程序占用情况影响。 |
-| 耳机 / 麦克风 | Windows AudioEndpoint / MEDIA / PnP | Windows Hands-Free HFP 电量属性 `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`；标准 BLE Battery Service 作为补充 | HFP 电量属性位于 Hands-Free AG/HF PnP 节点，不一定在主蓝牙节点或 AudioEndpoint 上。此属性不提供充电状态。TWS / Hands-Free Audio 端点可分别识别耳机和麦克风。 |
+| 耳机 / 麦克风 | Windows 经典蓝牙连接状态、AudioEndpoint / MEDIA / PnP | Windows Hands-Free HFP 电量属性 `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`；标准 BLE Battery Service 作为补充 | HFP 电量属性位于 Hands-Free AG/HF PnP 节点，不一定在主蓝牙节点或 AudioEndpoint 上。此属性不提供充电状态。支持 vivo TWS 3、Bose QC35 / QuietComfort 35 等暴露标准 Windows HFP 电量属性的耳机；TWS / Hands-Free Audio 端点可分别识别耳机和麦克风。 |
 
 **明确不支持**：罗技设备；耳机音效模式读取；任何依赖厂商私有/独占通道的假电量实现。不会添加音效模式开关，也不会把耳机模式写成可读状态。
 

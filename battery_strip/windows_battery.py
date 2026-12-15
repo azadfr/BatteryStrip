@@ -8,6 +8,8 @@ import sys
 import time
 from typing import Any
 
+from .audio_names import is_bose_qc35_name, normalize_audio_device_name
+
 LOGGER = logging.getLogger("battery_strip")
 PNP_TIMEOUT_SECONDS = 30
 WINDOWS_HFP_BATTERY_KEY = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"
@@ -118,14 +120,8 @@ $battery = @($devices | Where-Object {
 
 
 def _display_device_name(name: str) -> str:
-    text = str(name or "").strip()
-    # AudioEndpoint names often wrap the Bluetooth profile name in a generic
-    # Windows endpoint prefix, e.g. "Headset Earphone (vivo TWS 3 Hands-Free AG Audio)".
-    match = re.match(r"^(?:headphones|headset earphone|headset microphone|microphone)\s*\((.*)\)$", text, re.I)
-    if match:
-        text = match.group(1).strip()
-    text = re.sub(r"\s+(?:Hands[- ]?Free(?:\s+(?:AG|HF))?|Handsfree(?:\s+(?:AG|HF))?|Stereo|AVRCP\s+Transport)(?:\s+Audio)?$", "", text, flags=re.I)
-    return text.strip(" ()") or str(name or "Bluetooth audio device")
+    # Normalize Windows profile suffixes and known Bose QC35 aliases.
+    return normalize_audio_device_name(name)
 
 
 def classify_audio_endpoints(rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
@@ -143,7 +139,7 @@ def classify_audio_endpoints(rows: list[dict[str, Any]]) -> dict[str, dict[str, 
         transport = "蓝牙" if is_bluetooth else ("USB" if "usb" in text else "")
         display_name = _display_device_name(name)
 
-        headset_match = any(token in text for token in (
+        headset_match = is_bose_qc35_name(name) or any(token in text for token in (
             "headphone", "headset", "earphone", "earbud", "buds", "tws",
             "耳机", "hands-free", "handsfree",
         ))

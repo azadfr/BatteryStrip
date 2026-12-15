@@ -17,6 +17,7 @@
     "keyboard": false
   },
   "low_battery_outline": true,
+  "low_battery_threshold": 20,
   "controllers_only_when_connected": false,
   "autostart": false
 }

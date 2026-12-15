@@ -22,6 +22,17 @@ class NativeAudioTests(unittest.TestCase):
         self.assertEqual(service_identity(node(self.vivo)), ("111E", self.vivo))
         self.assertEqual(service_identity("BTHHFENUM\\BTHHFPAUDIO"), (None, None))
 
+    def test_connected_bose_qc35_is_selected_from_its_hfp_profile(self):
+        addr = "112233445566"
+        bose_node = node(addr, "111E")
+        devices = {addr: {"name": "Bose QuietComfort 35", "connected": True}}
+        audio, battery = connected_audio_rows(devices, [bose_node], lambda _instance: 50)
+        reading = build_audio_readings(audio, battery)["headset"]
+        self.assertTrue(reading.connected)
+        self.assertEqual(reading.name, "Bose QC35")
+        self.assertEqual(reading.percent, 50)
+        self.assertEqual(reading.source, "Windows HFP Battery Property")
+
     def test_historical_battery_never_queried(self):
         queried = []
         def read(instance):

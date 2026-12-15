@@ -19,6 +19,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "bubble_extra_info": False,
     "show_last_read": {"mouse": False, "keyboard": False},
     "low_battery_outline": True,
+    "low_battery_threshold": 20,
     "controllers_only_when_connected": False,
     "autostart": False,
 }
@@ -40,6 +41,10 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
         for kind in ("mouse", "keyboard"):
             if kind in raw["show_last_read"]:
                 cfg["show_last_read"][kind] = bool(raw["show_last_read"][kind])
+    try:
+        cfg["low_battery_threshold"] = max(20, min(100, int(raw.get("low_battery_threshold", 20))))
+    except (TypeError, ValueError):
+        cfg["low_battery_threshold"] = 20
     try:
         cfg["refresh_interval"] = max(10, min(300, int(raw.get("refresh_interval", 60))))
     except (TypeError, ValueError):
@@ -65,7 +70,9 @@ class ConfigStore:
         except (OSError, json.JSONDecodeError):
             raw = None
         cfg = _merge_defaults(raw)
-        if raw is None:
+        # Persist newly introduced settings (and normalized out-of-range values)
+        # when an older config.json is opened for the first time after upgrade.
+        if raw is None or not isinstance(raw, dict) or raw.get("low_battery_threshold") != cfg["low_battery_threshold"]:
             self._write(cfg)
         return cfg
 

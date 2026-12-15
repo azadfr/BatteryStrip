@@ -11,6 +11,8 @@ import re
 import sys
 import uuid
 
+from .audio_names import normalize_audio_device_name
+
 LOGGER = logging.getLogger("battery_strip")
 U32 = C.c_uint32
 BOOL = C.c_int32
@@ -174,7 +176,7 @@ def connected_audio_rows(devices, instances, read_battery):
         peer = devices.get(addr, {})
         if profile not in _AUDIO_PROFILES or not peer.get("connected"):
             continue
-        name = str(peer.get("name", "")).strip()
+        name = normalize_audio_device_name(str(peer.get("name", "")).strip())
         if not name or "logitech" in name.casefold() or "罗技" in name:
             continue
         entry = profiles.setdefault(addr, {"name": name, "hfp": [], "stereo": False, "cod": peer.get("cod", 0)})

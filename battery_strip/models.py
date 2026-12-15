@@ -7,6 +7,27 @@ from typing import Any
 from .constants import DEVICE_LABELS
 
 
+def battery_text_style(percent: int | None, config: dict[str, Any]) -> tuple[str, bool]:
+    """Return (text color, yellow outline) for the configured low-battery threshold.
+
+    The threshold is clamped to 20..100. Below it, text is yellow and the
+    optional outline is applied. The existing static color bands remain intact.
+    """
+    if percent is None:
+        return "#FFFFFF", False
+    try:
+        threshold = max(20, min(100, int(config.get("low_battery_threshold", 20))))
+    except (TypeError, ValueError):
+        threshold = 20
+    if percent < threshold:
+        return "#FFC400", bool(config.get("low_battery_outline", True))
+    if percent < 20:
+        return "#FFC400", False
+    if percent <= 50:
+        return "#FF9F43", False
+    return "#FFFFFF", False
+
+
 @dataclass(slots=True)
 class DeviceReading:
     kind: str

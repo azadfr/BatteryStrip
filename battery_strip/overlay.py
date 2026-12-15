@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QWidget
 from .constants import (DETAIL_FONT_PX, ICON_PX, ICON_TEXT_GAP, ITEM_GAP,
                         LEFT_PADDING, PERCENT_FONT_PX, RIGHT_PADDING)
 from .icons import draw_device_icon
-from .models import DeviceReading, empty_readings
+from .models import DeviceReading, battery_text_style, empty_readings
 from .winapi import get_taskbar_layout, set_clickthrough_topmost
 
 
@@ -146,16 +146,8 @@ class BatteryOverlay(QWidget):
             icon_rect.moveTop(icon_y)
             draw_device_icon(painter, kind, icon_rect)
             reading: DeviceReading = item["reading"]
-            color = QColor("#FFFFFF")
-            low_outline = False
-            if reading.percent is not None:
-                if reading.percent < 15:
-                    color = QColor("#FFC400")
-                    low_outline = bool(self.config.get("low_battery_outline", True))
-                elif reading.percent < 20:
-                    color = QColor("#FFC400")
-                elif reading.percent <= 50:
-                    color = QColor("#FF9F43")
+            color_hex, low_outline = battery_text_style(reading.percent, self.config)
+            color = QColor(color_hex)
             path = QPainterPath()
             path.addText(item["text_x"], baseline, font, item["text"])
             if low_outline:
