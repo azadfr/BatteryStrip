@@ -181,10 +181,12 @@ def windows_hfp_readings(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]
     return result
 
 
-def scan_current_audio(should_stop=lambda: False):
+def scan_current_audio(should_stop=lambda: False, *, native_result=None):
     """The GUI and CLI use the same native, connection-checked path."""
     from .native_audio import scan_native_audio, service_identity
-    ok, audio, battery = scan_native_audio(should_stop)
+    ok, audio, battery = scan_native_audio(should_stop) if native_result is None else native_result
+    # Do not mutate a native result already published to the UI.
+    battery = list(battery)
     if not ok or should_stop():
         return False, [], []
     # Keep the previously proven PowerShell property reader as a fallback only
@@ -192,6 +194,12 @@ def scan_current_audio(should_stop=lambda: False):
     # arbitrary cached battery. Normally CfgMgr32 supplies the value directly.
     missing = {r["id"] for r in audio if r.get("kind") == "headset"
                and r.get("transport") == "蓝牙" and r.get("connected") is True and r.get("has_hfp")}
+    # With multiple connected headsets, only the selected playback device
+    # needs a slow fallback. Do not let a non-selected device delay the UI.
+    bluetooth_headsets = [r for r in audio if r.get("kind") == "headset"
+                         and r.get("transport") == "蓝牙" and r.get("connected") is True]
+    if len({r.get("id") for r in bluetooth_headsets}) > 1:
+        missing &= {r["id"] for r in bluetooth_headsets if r.get("default_render") is True}
     missing -= {r["id"] for r in battery}
     if missing:
         LOGGER.info("native HFP property missing; trying connection-filtered PnP fallback")
@@ -213,8 +221,19 @@ def build_audio_readings(audio_rows, battery_rows):
     batteries = {r["id"]: r for r in battery_rows if r.get("connected") is True
                  and r.get("id") and isinstance(r.get("percent"), int)
                  and not isinstance(r["percent"], bool) and 0 <= r["percent"] <= 100}
-    # Prefer a confirmed Bluetooth headset with a real battery value. Stable
-    # ordering when multiple devices are connected; never select historical peers.
+    # Preserve single-headset behavior. With several connected Bluetooth
+    # headsets, only the Windows default playback device may own the slot.
+    # A known battery on another headset must never outrank the selected one.
+    bluetooth_headsets = [r for r in rows if r.get("kind") == "headset" and r.get("transport") == "蓝牙"]
+    multiple = len({r.get("id") for r in bluetooth_headsets if r.get("id")}) > 1
+    selected_ids = {r.get("id") for r in bluetooth_headsets if r.get("default_render") is True and r.get("id")}
+    selected_id = next(iter(selected_ids)) if len(selected_ids) == 1 else None
+    if multiple and selected_id is None:
+        checked = all(r.get("default_output_checked") is True for r in bluetooth_headsets)
+        audio["headset"] = DeviceReading("headset", connection_known=checked,
+            selection_state="not_selected" if checked else "",
+            detail="Windows 当前输出未匹配到已连接耳机" if checked else "无法确认 Windows 默认音频输出")
+    # Stable order for microphone and legacy single-device selection.
     rows.sort(key=lambda r: (r.get("id") not in batteries, r.get("transport") != "蓝牙", str(r.get("name", "")).casefold()))
     for row in rows:
         name = str(row.get("name", ""))
@@ -226,6 +245,8 @@ def build_audio_readings(audio_rows, battery_rows):
         else:
             candidates = classify_audio_endpoints([row])
         for kind, data in candidates.items():
+            if kind == "headset" and multiple and (selected_id is None or row.get("id") != selected_id or row.get("kind") != "headset"):
+                continue
             if audio[kind].connected:
                 continue
             battery = batteries.get(row.get("id")) if kind == "headset" else None

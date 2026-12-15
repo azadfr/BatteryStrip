@@ -71,6 +71,7 @@ def _print_diagnose() -> int:
     from battery_strip import __version__
     from battery_strip.atk_battery import ATK_NANO_PID, ATK_NANO_VID, ATK_NANO_USAGE_PAGE, ATK_NANO_USAGE, get_report_lengths
     from battery_strip.collectors import FastCollector, HidEnumerator
+    from battery_strip.rk_battery import RK_VID, is_rk_r75_name, is_rk_query_collection, rk_report_lengths
     from battery_strip.constants import DEVICE_LABELS, DEVICE_ORDER
     from battery_strip.snapshot import load_snapshot
     from battery_strip.models import merge_slow_readings
@@ -91,13 +92,16 @@ def _print_diagnose() -> int:
         except (TypeError, ValueError):
             continue
         name = str(item.get("product_string", "") or item.get("manufacturer_string", ""))
-        if (vid == ATK_NANO_VID and pid == ATK_NANO_PID) or "mouse" in name.casefold() or "keyboard" in name.casefold():
+        if (vid == ATK_NANO_VID and pid == ATK_NANO_PID) or vid == RK_VID or is_rk_r75_name(name) or "mouse" in name.casefold() or "keyboard" in name.casefold() or (usage_page, usage) == (1, 6):
             selected += 1
             lengths = (item.get("max_input_report_length"), item.get("max_output_report_length"))
             if (vid, pid, usage_page, usage) == (ATK_NANO_VID, ATK_NANO_PID, ATK_NANO_USAGE_PAGE, ATK_NANO_USAGE):
                 lengths = get_report_lengths(item)
+            elif is_rk_query_collection(item):
+                lengths = rk_report_lengths(item)
             print(f"VID:PID={vid:04X}:{pid:04X} usage={usage_page:04X}:{usage:04X} "
-                  f"in={lengths[0]} out={lengths[1]} name={name}")
+                  f"in={lengths[0]} out={lengths[1]} name={name} interface={item.get('interface_number', '?')} "
+                  f"RK_query_candidate={is_rk_query_collection(item)}")
     if not selected:
         print("(no matching HID entries)")
 
@@ -112,8 +116,17 @@ def _print_diagnose() -> int:
     started = time.monotonic()
     ok, audio_rows, battery_rows = scan_current_audio()
     print(f"Native scan: {'OK' if ok else 'FAILED'} ({time.monotonic()-started:.2f}s)")
+    headset_rows = [r for r in audio_rows if r.get("kind") == "headset" and r.get("transport") == "蓝牙"]
+    if headset_rows:
+        print("Windows default output: " + (headset_rows[0].get("default_output_name") or
+              ("none/unmatched" if headset_rows[0].get("default_output_checked") else "query failed")))
+        print("Default endpoint ID: " + (headset_rows[0].get("default_output_id") or "-"))
+        print("Default endpoint container: " + (headset_rows[0].get("default_output_container") or "-"))
     for row in audio_rows:
-        print(f"Connected audio: {row.get('name', '')} | {row.get('kind', '')}")
+        selected = " | default playback" if row.get("default_render") else ""
+        print(f"Connected audio: {row.get('name', '')} | {row.get('kind', '')}{selected}")
+        if row.get("kind") == "headset":
+            print(f"  aliases={row.get('aliases', [])}; containers={row.get('container_ids', [])}")
     for row in battery_rows:
         print(f"HFP battery: {row.get('name', '')} = {row.get('percent')}%")
     readings = merge_slow_readings(readings, {"audio_scan_complete": True, "audio_scan_ok": ok,

@@ -21,7 +21,7 @@ from .models import DeviceReading, empty_readings, merge_fast_readings, merge_sl
 from .overlay import BatteryOverlay
 from .settings import SettingsDialog
 from .snapshot import save_snapshot
-from .slow_worker import SlowDiscoveryWorker
+from .slow_worker import AudioDiscoveryWorker, SlowDiscoveryWorker
 from .winapi import get_last_input_idle_seconds, get_taskbar_layout, is_fullscreen_foreground
 
 
@@ -82,6 +82,9 @@ class BatteryStripController(QObject):
         self.collector = FastCollector()
         self.fast_worker: FastWorker | None = None
         self.slow_worker: SlowDiscoveryWorker | None = None
+        self.audio_worker = AudioDiscoveryWorker(self)
+        self.audio_worker.result_ready.connect(self._on_audio_result, Qt.ConnectionType.QueuedConnection)
+        self._audio_generation = 0
         self._fast_due = 0.0
         self._slow_due = 0.0
         self._pending_slow_refresh = False
@@ -138,6 +141,7 @@ class BatteryStripController(QObject):
         self.position_timer.start()
 
         self.app.aboutToQuit.connect(self.shutdown)
+        self.audio_worker.start()
         self._tick()
         if show_settings:
             QTimer.singleShot(0, self.open_settings)
@@ -187,6 +191,7 @@ class BatteryStripController(QObject):
         interval = max(10, min(300, int(cfg.get("refresh_interval", 60))))
         self._fast_due = time.monotonic() + interval
         self._slow_due = self._fast_due
+        self._configure_audio(not self._was_fullscreen and not self._was_idle)
         if self.settings is not None:
             self.settings.set_readings(self.readings)
         self._refresh_hover_bubble()
@@ -240,10 +245,19 @@ class BatteryStripController(QObject):
             self.logger.info("slow result ignored (paused or superseded)")
             return
         self.readings = merge_slow_readings(self.readings, result)
-        if result.get("audio_scan_complete"):
-            self.logger.info("audio applied: %s (%s) / %s (%s)",
-                self.readings["headset"].status_text(), self.readings["headset"].name or "-",
-                self.readings["microphone"].status_text(), self.readings["microphone"].name or "-")
+        self._apply_readings()
+
+    def _configure_audio(self, active: bool) -> None:
+        interval = self.store.data.get("refresh_interval", 60)
+        self._audio_generation = self.audio_worker.configure(active, interval)
+
+    @Slot(dict, int)
+    def _on_audio_result(self, result, generation):
+        if self._was_fullscreen or self._was_idle or generation != self._audio_generation:
+            return
+        self.readings = merge_slow_readings(self.readings, result)
+        self.logger.info("audio applied: %s (%s)", self.readings["headset"].status_text(),
+                         self.readings["headset"].name or "-")
         self._apply_readings()
 
     def _apply_readings(self) -> None:
@@ -259,6 +273,7 @@ class BatteryStripController(QObject):
         if fullscreen:
             if not self._was_fullscreen:
                 self._was_fullscreen = True
+                self._configure_audio(False)
                 self.overlay.hide()
                 self.bubble.hide()
                 self._hover_kind = None
@@ -285,6 +300,7 @@ class BatteryStripController(QObject):
 
         if idle:
             self._was_idle = True
+            self._configure_audio(False)
             if self.slow_worker and self.slow_worker.isRunning():
                 self.slow_worker.requestInterruption()
             return
@@ -293,6 +309,7 @@ class BatteryStripController(QObject):
             self._force_refresh()
             return
 
+        self._configure_audio(True)
         now = time.monotonic()
         interval = max(10, min(300, int(self.store.data.get("refresh_interval", 60))))
         if now >= self._fast_due:
@@ -303,6 +320,7 @@ class BatteryStripController(QObject):
             self._start_slow_collection()
 
     def _force_refresh(self) -> None:
+        self._configure_audio(True)
         self._fast_due = time.monotonic() + max(10, int(self.store.data.get("refresh_interval", 60)))
         self._slow_due = self._fast_due
         self._start_fast_collection()
@@ -360,6 +378,7 @@ class BatteryStripController(QObject):
 
     def shutdown(self) -> None:
         self._pending_slow_refresh = False
+        self.audio_worker.stop()
         self.hover_timer.stop()
         self.bubble.hide()
         self.overlay.hide()
@@ -371,3 +390,5 @@ class BatteryStripController(QObject):
         if self.slow_worker and self.slow_worker.isRunning():
             self.slow_worker.requestInterruption()
             self.slow_worker.wait(17000)
+        if self.audio_worker.isRunning():
+            self.audio_worker.wait()

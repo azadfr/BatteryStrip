@@ -41,6 +41,7 @@ class DeviceReading:
     timestamp: float = 0.0
     estimated: bool = False
     connection_known: bool = True
+    selection_state: str = ""  # headset slot: multiple connected, no selected output
 
     @property
     def label(self) -> str:
@@ -53,6 +54,8 @@ class DeviceReading:
     def status_text(self, enabled: bool = True) -> str:
         if not enabled:
             return "已隐藏"
+        if self.selection_state == "not_selected":
+            return "未选中耳机"
         if not self.connection_known:
             return "连接状态未知"
         if not self.connected:
@@ -90,7 +93,7 @@ class DeviceReading:
             allowed["charging"] = bool(allowed.get("charging", False))
             allowed["estimated"] = bool(allowed.get("estimated", False))
             allowed["timestamp"] = float(allowed.get("timestamp", 0.0) or 0.0)
-            for field in ("transport", "name", "detail", "source"):
+            for field in ("transport", "name", "detail", "source", "selection_state"):
                 allowed[field] = str(allowed.get(field, "") or "")
             return cls(**allowed)
         except (TypeError, ValueError):
@@ -128,6 +131,10 @@ def merge_fast_readings(current, incoming, started_at):
         new = result.get(kind, DeviceReading(kind))
         same = not old.name or not new.name or old.name.casefold() == new.name.casefold()
         if old.source == "BLE Battery Service" and old.timestamp > started_at and same:
+            if kind == "keyboard":
+                from .rk_battery import is_rk_r75_name
+                if new.source == "RK SONiX" or (is_rk_r75_name(old.name) and new.transport != "蓝牙"):
+                    continue
             result[kind] = old
     for kind in ("headset", "microphone"):
         result[kind] = current.get(kind, DeviceReading(kind))
@@ -162,5 +169,19 @@ def merge_slow_readings(current, result):
                 continue
         if kind == "mouse" and old.source == "ATK BITMOUSE" and old.connected:
             continue
+        if kind == "keyboard":
+            from .rk_battery import is_rk_r75_name
+            if old.source == "RK SONiX":
+                continue  # a separate advertising device cannot replace the receiver
+            if is_rk_r75_name(new.name):
+                # A GATT response is not proof of this computer's keyboard link.
+                # Only attach it to a matching locally connected Bluetooth HID.
+                if not (old.connected and old.transport == "蓝牙" and is_rk_r75_name(old.name)):
+                    continue
+                # Keep the actual HID name so subsequent fast scans do not
+                # discard a valid GATT reading due to a different alias.
+                new.name = old.name
+            elif is_rk_r75_name(old.name):
+                continue
         updated[kind] = new
     return updated

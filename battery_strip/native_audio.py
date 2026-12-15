@@ -12,6 +12,7 @@ import sys
 import uuid
 
 from .audio_names import normalize_audio_device_name
+from .default_audio import default_render_endpoint, annotate_default_output
 
 LOGGER = logging.getLogger("battery_strip")
 U32 = C.c_uint32
@@ -49,6 +50,7 @@ def _key(guid, pid):
 BATTERY_KEY = _key("104EA319-6EE2-4701-BD47-8DDBF425BBE5", 2)
 FRIENDLY_NAME = _key("a45c254e-df1c-4efd-8020-67d146a850e0", 14)
 DEVICE_DESC = _key("a45c254e-df1c-4efd-8020-67d146a850e0", 2)
+CONTAINER_ID = _key("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c", 2)
 CR_SUCCESS = 0
 CR_BUFFER_SMALL = 0x1A
 FILTER_ENUMERATOR = 0x1
@@ -108,6 +110,8 @@ class Pnp:
         self.size = _bind(dll, "CM_Get_Device_ID_List_SizeW", [C.POINTER(U32), C.c_wchar_p, U32], U32)
         self.ids = _bind(dll, "CM_Get_Device_ID_ListW", [C.c_wchar_p, C.POINTER(C.c_wchar), U32, U32], U32)
         self.locate = _bind(dll, "CM_Locate_DevNodeW", [C.POINTER(U32), C.c_wchar_p, U32], U32)
+        self.parent = _bind(dll, "CM_Get_Parent", [C.POINTER(U32), U32, U32], U32)
+        self.dev_id = _bind(dll, "CM_Get_Device_IDW", [U32, C.POINTER(C.c_wchar), U32, U32], U32)
         self.prop = _bind(dll, "CM_Get_DevNode_PropertyW", [U32, C.POINTER(_DEVPROPKEY), C.POINTER(U32), C.c_void_p, C.POINTER(U32), U32], U32)
 
     def list_ids(self, filter_text, flags):
@@ -140,12 +144,33 @@ class Pnp:
             return None, b""
         return kind.value, bytes(buf[:size.value])
 
+    def ancestry(self, instance):
+        """Return actual PnP instance/parents of an audio endpoint (bounded)."""
+        dev = U32()
+        if not instance or self.locate(C.byref(dev), instance, 0) != CR_SUCCESS:
+            return []
+        result = []
+        for _ in range(8):
+            buf = C.create_unicode_buffer(1024)
+            if self.dev_id(dev, buf, len(buf), 0) != CR_SUCCESS:
+                break
+            result.append(buf.value)
+            parent = U32()
+            if self.parent(C.byref(parent), dev, 0) != CR_SUCCESS or parent.value == dev.value:
+                break
+            dev = parent
+        return result
+
     def battery(self, instance):
         kind, data = self.property(instance, BATTERY_KEY)
         # The user's Get-PnpDeviceProperty explicitly reported DEVPROP_TYPE_BYTE.
         if kind == 0x03 and len(data) == 1 and data[0] <= 100:
             return data[0]
         return None
+
+    def container_id(self, instance):
+        kind, data = self.property(instance, CONTAINER_ID)
+        return str(uuid.UUID(bytes_le=data)) if kind == 0x0D and len(data) == 16 else ""
 
     def name(self, instance):
         for key in (FRIENDLY_NAME, DEVICE_DESC):
@@ -168,9 +193,14 @@ def service_identity(instance):
     return (m.group(1).upper(), m.group(2).upper()) if m else (None, None)
 
 
-def connected_audio_rows(devices, instances, read_battery):
+def connected_audio_rows(devices, instances, read_battery, read_container=None, read_name=None):
     """Pure selection, testable using the real hardware ID format."""
     profiles = {}
+    physical_nodes = {}
+    for instance in instances:
+        match = re.match(r"^BTHENUM\\DEV_([0-9A-F]{12})(?:\\|$)", instance, re.I)
+        if match:
+            physical_nodes.setdefault(match.group(1).upper(), []).append(instance)
     for instance in instances:
         profile, addr = service_identity(instance)
         peer = devices.get(addr, {})
@@ -179,7 +209,15 @@ def connected_audio_rows(devices, instances, read_battery):
         name = normalize_audio_device_name(str(peer.get("name", "")).strip())
         if not name or "logitech" in name.casefold() or "罗技" in name:
             continue
-        entry = profiles.setdefault(addr, {"name": name, "hfp": [], "stereo": False, "cod": peer.get("cod", 0)})
+        entry = profiles.setdefault(addr, {"name": name, "hfp": [], "stereo": False, "cod": peer.get("cod", 0), "containers": set(), "aliases": {str(peer.get("name", ""))}})
+        if read_container is not None:
+            container = read_container(instance)
+            if isinstance(container, str) and container:
+                entry["containers"].add(container)
+        if read_name is not None:
+            alias = read_name(instance)
+            if isinstance(alias, str) and alias:
+                entry["aliases"].add(alias)
         if profile in _HFP_PROFILES:
             entry["hfp"].append(instance)
         else:
@@ -187,8 +225,17 @@ def connected_audio_rows(devices, instances, read_battery):
     audio, battery = [], []
     for addr, entry in sorted(profiles.items()):
         name = entry["name"]
+        for instance in physical_nodes.get(addr, []):
+            if read_container is not None:
+                container = read_container(instance)
+                if isinstance(container, str) and container:
+                    entry["containers"].add(container)
+            if read_name is not None:
+                alias = read_name(instance)
+                if isinstance(alias, str) and alias:
+                    entry["aliases"].add(alias)
         # Explicit slot tags avoid classifying every Hands-Free node as a microphone.
-        audio.append({"name": name, "id": addr, "transport": "蓝牙", "kind": "headset", "connected": True, "has_hfp": bool(entry["hfp"])})
+        audio.append({"name": name, "id": addr, "transport": "蓝牙", "kind": "headset", "connected": True, "has_hfp": bool(entry["hfp"]), "container_ids": sorted(entry["containers"]), "aliases": sorted(entry["aliases"])})
         if entry["hfp"]:
             audio.append({"name": name + " 麦克风", "id": addr, "transport": "蓝牙", "kind": "microphone", "connected": True})
         for instance in sorted(entry["hfp"]):
@@ -199,6 +246,39 @@ def connected_audio_rows(devices, instances, read_battery):
     return audio, battery
 
 
+def enrich_endpoint(endpoint, pnp):
+    """Bridge the Core Audio endpoint to its actual Bluetooth device parent."""
+    if not endpoint:
+        return endpoint
+    endpoint = dict(endpoint)
+    instance = endpoint.get("instance_id", "")
+    identity = endpoint.get("endpoint_id", "")
+    swd = "SWD\\MMDEVAPI\\" + identity if identity else ""
+    if not instance and not swd:
+        return endpoint
+    instance = instance or swd
+    nodes = pnp.ancestry(instance)
+    if not nodes and swd and instance.casefold() != swd.casefold():
+        instance = swd
+        nodes = pnp.ancestry(swd)
+    addresses, containers = set(), set()
+    for node in nodes:
+        _, addr = service_identity(node)
+        physical = re.match(r"^BTHENUM\\DEV_([0-9A-F]{12})(?:\\|$)", node, re.I)
+        if physical:
+            addr = physical.group(1).upper()
+        if addr:
+            addresses.add(addr)
+        # Do not collect shared parent/root containers from other devices.
+        if addr or node.casefold() == instance.casefold():
+            container = pnp.container_id(node)
+            if isinstance(container, str) and container:
+                containers.add(container)
+    endpoint["physical_addresses"] = sorted(addresses)
+    endpoint["container_ids"] = sorted(containers)
+    return endpoint
+
+
 def scan_native_audio(should_stop=lambda: False):
     """Return (ok, confirmed audio rows, battery rows). No active Bluetooth inquiry."""
     if sys.platform != "win32" or should_stop():
@@ -207,7 +287,14 @@ def scan_native_audio(should_stop=lambda: False):
         peers = classic_devices()
         pnp = Pnp()
         ids = pnp.list_ids("BTHENUM", FILTER_ENUMERATOR | FILTER_PRESENT)
-        audio, battery = connected_audio_rows(peers, ids, pnp.battery)
+        audio, battery = connected_audio_rows(peers, ids, pnp.battery, pnp.container_id, pnp.name)
+        endpoint = enrich_endpoint(default_render_endpoint(), pnp)
+        selected = annotate_default_output(audio, endpoint)
+        LOGGER.info("default playback: %s; endpoint=%s; adapter=%s; matched headset: %s",
+                    (endpoint or {}).get("name") or ("none" if endpoint is not None else "query failed"),
+                    (endpoint or {}).get("endpoint_id", "-"),
+                    (endpoint or {}).get("adapter_name", "-"),
+                    next((r["name"] for r in audio if r.get("default_render")), "none"))
         LOGGER.info("classic Bluetooth connected: %s; HFP battery: %s",
                     ", ".join(p["name"] for p in peers.values() if p["connected"]) or "none",
                     ", ".join(f"{r['name']}={r['percent']}%" for r in battery) or "none")

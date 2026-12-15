@@ -59,7 +59,7 @@ def _hid_path(device_info: dict[str, Any]) -> bytes | str | None:
 
 
 
-def native_report_lengths(info: dict[str, Any]) -> tuple[int, int] | None:
+def native_report_lengths(info: dict[str, Any], expected_usage=(ATK_NANO_USAGE_PAGE, ATK_NANO_USAGE)) -> tuple[int, int] | None:
     """Read the exact HID collection's capabilities via Windows Hid.dll.
 
     HIDAPI enumerate() does not expose the maximum report lengths on Windows.
@@ -115,7 +115,7 @@ def native_report_lengths(info: dict[str, Any]) -> tuple[int, int] | None:
                 status = hid_dll.HidP_GetCaps(preparsed, ctypes.byref(data))
                 if status != 0x00110000:
                     raise OSError(f"HidP_GetCaps NTSTATUS=0x{status & 0xffffffff:08X}")
-                if (data.UsagePage, data.Usage) != (ATK_NANO_USAGE_PAGE, ATK_NANO_USAGE):
+                if (data.UsagePage, data.Usage) != expected_usage:
                     raise ValueError(f"unexpected HID usage {data.UsagePage:04X}:{data.Usage:04X}")
                 return int(data.InputReportByteLength), int(data.OutputReportByteLength)
             finally:
@@ -123,7 +123,7 @@ def native_report_lengths(info: dict[str, Any]) -> tuple[int, int] | None:
         finally:
             kernel.CloseHandle(handle)
     except Exception as exc:
-        LOGGER.warning("ATK NANO native report capability query failed: %s", exc)
+        LOGGER.warning("HID native report capability query failed: %s", exc)
         return None
 
 

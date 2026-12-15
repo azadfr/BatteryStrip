@@ -11,6 +11,7 @@ from typing import Any
 
 from .atk_battery import ATK_NANO_PID, ATK_NANO_VID, read_atk_nano_battery
 from .constants import DEVICE_ORDER
+from .rk_battery import is_rk_r75_name, is_rk_receiver, read_rk_battery
 from .models import DeviceReading, empty_readings
 
 LOGGER = logging.getLogger("battery_strip")
@@ -142,6 +143,11 @@ def _classify_hid(device: dict[str, Any]) -> str | None:
     # FF05:0001 collection is handled by read_atk_nano_battery().
     if vid == ATK_NANO_VID and pid == ATK_NANO_PID:
         return "mouse" if usage_page == 0x01 and usage == 0x02 else None
+
+    # A multi-interface RK receiver may expose a consumer/mouse collection.
+    # Do not turn it into a second physical mouse or keyboard.
+    if is_rk_receiver(device) or is_rk_r75_name(name):
+        return "keyboard" if usage_page == 0x01 and usage == 0x06 else None
 
     if vid == SONY_VID and (pid in SONY_DUALSENSE_PIDS or "dualsense" in name or "wireless controller" in name):
         return "ds5"
@@ -293,17 +299,30 @@ class FastCollector:
             if not rows:
                 result[kind] = DeviceReading(kind=kind)
                 continue
-            device = rows[0]
+            # Prefer an explicitly attached R75 Pro over its parked receiver.
+            device = next((d for d in rows if kind == "keyboard" and is_rk_r75_name(_device_name(d))
+                           and not is_rk_receiver(d)), rows[0])
             name = _device_name(device)
             path = _safe_text(device.get("path", ""))
             old = previous.get(kind, DeviceReading(kind))
             same = _same_device(old, name)
             is_nano = (device.get("vendor_id"), device.get("product_id")) == (ATK_NANO_VID, ATK_NANO_PID)
+            transport = _transport_from_path(path) or (old.transport if same else "")
+            if kind == "keyboard" and is_rk_r75_name(name) and not is_rk_receiver(device):
+                # Recent HIDAPI versions expose the bus explicitly; Bluetooth
+                # HID paths do not always contain a readable BTH substring.
+                bus = device.get("bus_type")
+                if bus == 2 or str(bus).casefold() in {"bluetooth", "hid_api_bus_bluetooth"}:
+                    transport = "蓝牙"
+                elif bus == 1 or str(bus).casefold() in {"usb", "hid_api_bus_usb"}:
+                    transport = "USB"
+                if old.transport != transport:
+                    same = False  # never carry wireless battery into a wired reading
             result[kind] = DeviceReading(
                 kind=kind, connected=True,
                 percent=old.percent if same else None,
                 charging=old.charging if same else False,
-                transport="无线接收器" if is_nano else (_transport_from_path(path) or (old.transport if same else "")),
+                transport="无线接收器" if is_nano or is_rk_receiver(device) else transport,
                 name=name,
                 detail=old.detail if same else "",
                 source=old.source if same and old.source == "BLE Battery Service" else "HID",
@@ -332,6 +351,24 @@ class FastCollector:
                 timestamp=now if atk_percent is not None else (old.timestamp if same else 0.0),
                 estimated=False,
             )
+
+        # RK receiver battery: do not query a parked dongle if the R75 Pro
+        # itself is already detected in wired/Bluetooth mode. Keep other
+        # keyboards working and never treat a silent receiver as a 0% battery.
+        direct_rk = any(is_rk_r75_name(_device_name(d)) and not is_rk_receiver(d)
+                        for d in candidates["keyboard"])
+        if not direct_rk:
+            rk_found, rk_percent, rk_detail = read_rk_battery(devices)
+            if rk_found:
+                name = "RK 2.4G 键盘"
+                if rk_percent is not None:
+                    result["keyboard"] = DeviceReading("keyboard", connected=True,
+                        percent=rk_percent, transport="无线接收器", name=name,
+                        detail=rk_detail, source="RK SONiX", timestamp=time.time())
+                elif not result["keyboard"].connected or result["keyboard"].transport == "无线接收器":
+                    # USB dongle presence alone does not establish the RF link.
+                    result["keyboard"] = DeviceReading("keyboard", connection_known=False,
+                        transport="无线接收器", name=name, detail=rk_detail, source="RK SONiX")
 
         ds_rows = candidates["ds5"]
         if ds_rows:
