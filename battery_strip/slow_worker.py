@@ -10,7 +10,7 @@ from typing import Any
 from PySide6.QtCore import QThread, Signal
 
 from .constants import BATTERY_LEVEL_UUID
-from .windows_battery import classify_audio_endpoints, scan_windows_pnp, windows_hfp_readings
+from .windows_battery import build_audio_readings, scan_current_audio
 
 LOGGER = logging.getLogger("battery_strip")
 
@@ -29,12 +29,9 @@ def _classify_ble_name(name: str) -> list[str]:
     return result
 
 
-def _run_pnp_audio_scan(should_stop=None) -> tuple[bool, dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
-    """Read AudioEndpoint presence plus the Windows HFP battery property."""
-    ok, audio_rows, battery_rows = scan_windows_pnp(should_stop)
-    if not ok:
-        return False, {}, {}
-    return True, classify_audio_endpoints(audio_rows), windows_hfp_readings(battery_rows)
+def _run_pnp_audio_scan(should_stop=lambda: False):
+    ok, audio_rows, battery_rows = scan_current_audio(should_stop)
+    return ok, {kind: reading.as_dict() for kind, reading in build_audio_readings(audio_rows, battery_rows).items()} if ok else {}
 
 
 async def _scan_ble(should_stop=lambda: False) -> dict[str, dict[str, Any]]:
@@ -103,19 +100,19 @@ class SlowDiscoveryWorker(QThread):
     def run(self) -> None:
         def pnp_task() -> None:
             try:
-                audio_ok, audio, windows_battery = _run_pnp_audio_scan(self.isInterruptionRequested)
+                audio_ok, audio = _run_pnp_audio_scan(self.isInterruptionRequested)
                 self.result_ready.emit({
+                    "audio_scan_complete": True,
                     "audio_scan_ok": audio_ok,
-                    "audio": audio,
-                    "windows_battery": windows_battery,
+                    "audio_readings": audio,
                     "ble": {},
                 })
             except Exception:
                 LOGGER.exception("Windows PnP/audio battery scan failed")
-                self.result_ready.emit({"audio_scan_ok": False, "audio": {}, "windows_battery": {}, "ble": {}})
+                self.result_ready.emit({"audio_scan_complete": True, "audio_scan_ok": False, "audio_readings": {}, "ble": {}})
 
-        # PnP and BLE run independently. The AudioEndpoint result is published
-        # as soon as PowerShell finishes; the GUI never waits for the BLE scan.
+        # Native audio and BLE run independently. Publish native results
+        # immediately; never wait for a BLE connection attempt.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="PnPScan") as pool:
             pnp_future = pool.submit(pnp_task)
             if self.isInterruptionRequested():
@@ -125,7 +122,7 @@ class SlowDiscoveryWorker(QThread):
             except Exception:
                 LOGGER.exception("BLE discovery failed")
                 ble_rows = {}
-            self.result_ready.emit({"audio_scan_ok": False, "audio": {}, "windows_battery": {}, "ble": ble_rows})
+            self.result_ready.emit({"audio_scan_ok": False, "audio_readings": {}, "ble": ble_rows})
             try:
                 pnp_future.result()
             except Exception:

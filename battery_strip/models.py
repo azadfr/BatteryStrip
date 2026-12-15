@@ -19,14 +19,21 @@ class DeviceReading:
     source: str = ""
     timestamp: float = 0.0
     estimated: bool = False
+    connection_known: bool = True
 
     @property
     def label(self) -> str:
         return DEVICE_LABELS.get(self.kind, self.kind)
 
+    def bubble_title(self) -> str:
+        """Show the actual device name only for a confirmed connected device."""
+        return (self.name.strip() or self.label) if self.connected and self.connection_known else self.label
+
     def status_text(self, enabled: bool = True) -> str:
         if not enabled:
             return "已隐藏"
+        if not self.connection_known:
+            return "连接状态未知"
         if not self.connected:
             return "未连接"
         if self.percent is None:
@@ -39,7 +46,7 @@ class DeviceReading:
         return text
 
     def strip_text(self) -> str:
-        if not self.connected:
+        if not self.connection_known or not self.connected:
             return "--"
         if self.percent is None:
             return "USB" if self.transport.upper() == "USB" else "--"
@@ -58,6 +65,7 @@ class DeviceReading:
             if allowed.get("percent") is not None:
                 allowed["percent"] = max(0, min(100, int(allowed["percent"])))
             allowed["connected"] = bool(allowed.get("connected", False))
+            allowed["connection_known"] = bool(allowed.get("connection_known", True))
             allowed["charging"] = bool(allowed.get("charging", False))
             allowed["estimated"] = bool(allowed.get("estimated", False))
             allowed["timestamp"] = float(allowed.get("timestamp", 0.0) or 0.0)
@@ -89,3 +97,49 @@ def readings_from_json(data: Any) -> dict[str, DeviceReading]:
     if not isinstance(data, dict):
         return empty_readings()
     return {kind: DeviceReading.from_dict(kind, data.get(kind)) for kind in DEVICE_ORDER}
+
+
+def merge_fast_readings(current, incoming, started_at):
+    """Apply fast readings without ever replacing independently owned audio."""
+    result = dict(incoming)
+    for kind in ("mouse", "keyboard"):
+        old = current.get(kind, DeviceReading(kind))
+        new = result.get(kind, DeviceReading(kind))
+        same = not old.name or not new.name or old.name.casefold() == new.name.casefold()
+        if old.source == "BLE Battery Service" and old.timestamp > started_at and same:
+            result[kind] = old
+    for kind in ("headset", "microphone"):
+        result[kind] = current.get(kind, DeviceReading(kind))
+    return result
+
+
+def merge_slow_readings(current, result):
+    """A successful native scan owns audio state, including disconnects.
+
+    A completed but failed audio scan clears stale percentages and reports
+    unknown connection state. BLE-only messages do not clear audio; BLE cannot
+    resurrect a disconnected classic headset or replace its HFP reading.
+    """
+    updated = dict(current)
+    if result.get("audio_scan_ok"):
+        audio = result.get("audio_readings", {})
+        for kind in ("headset", "microphone"):
+            updated[kind] = DeviceReading.from_dict(kind, audio.get(kind))
+    elif result.get("audio_scan_complete"):
+        for kind in ("headset", "microphone"):
+            updated[kind] = DeviceReading(kind, connection_known=False,
+                detail="Windows 音频查询失败；无法确认连接状态")
+    for kind, data in (result.get("ble", {}) or {}).items():
+        if kind not in ("mouse", "keyboard", "headset", "microphone") or not isinstance(data, dict):
+            continue
+        old = updated.get(kind, DeviceReading(kind))
+        new = DeviceReading.from_dict(kind, data)
+        if not new.connected or new.percent is None:
+            continue
+        if kind in ("headset", "microphone"):
+            if not old.connected or old.percent is not None or not old.name or old.name.casefold() != new.name.casefold():
+                continue
+        if kind == "mouse" and old.source == "ATK BITMOUSE" and old.connected:
+            continue
+        updated[kind] = new
+    return updated

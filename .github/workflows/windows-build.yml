@@ -37,3 +37,12 @@ jobs:
           name: BatteryStrip-onefile-Windows-x64
           path: release/BatteryStrip-onefile.zip
           if-no-files-found: error
+      - name: Build optional verified EXE-only update
+        shell: pwsh
+        run: python .\make_exe_update.py
+      - name: Upload optional EXE-only update
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryStrip-onedir-exe-update
+          path: release/BatteryStrip-onedir-exe-update.zip
+          if-no-files-found: error

@@ -183,3 +183,60 @@ def windows_hfp_readings(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]
             "estimated": False,
         })
     return result
+
+
+def scan_current_audio(should_stop=lambda: False):
+    """The GUI and CLI use the same native, connection-checked path."""
+    from .native_audio import scan_native_audio, service_identity
+    ok, audio, battery = scan_native_audio(should_stop)
+    if not ok or should_stop():
+        return False, [], []
+    # Keep the previously proven PowerShell property reader as a fallback only
+    # for a peer whose connection was independently confirmed. Never select an
+    # arbitrary cached battery. Normally CfgMgr32 supplies the value directly.
+    missing = {r["id"] for r in audio if r.get("kind") == "headset"
+               and r.get("transport") == "蓝牙" and r.get("connected") is True and r.get("has_hfp")}
+    missing -= {r["id"] for r in battery}
+    if missing:
+        LOGGER.info("native HFP property missing; trying connection-filtered PnP fallback")
+        fallback_ok, _, fallback = scan_windows_pnp(should_stop)
+        if fallback_ok:
+            for row in fallback:
+                _, addr = service_identity(row.get("id", ""))
+                if addr in missing:
+                    battery.append({**row, "id": addr, "connected": True})
+                    missing.remove(addr)
+    return (False, [], []) if should_stop() else (True, audio, battery)
+
+
+def build_audio_readings(audio_rows, battery_rows):
+    """Only accept native rows marked connected; never use cached PnP rows alone."""
+    from .models import DeviceReading
+    audio = {k: DeviceReading(k) for k in ("headset", "microphone")}
+    rows = [r for r in audio_rows if r.get("connected") is True]
+    batteries = {r["id"]: r for r in battery_rows if r.get("connected") is True
+                 and r.get("id") and isinstance(r.get("percent"), int)
+                 and not isinstance(r["percent"], bool) and 0 <= r["percent"] <= 100}
+    # Prefer a confirmed Bluetooth headset with a real battery value. Stable
+    # ordering when multiple devices are connected; never select historical peers.
+    rows.sort(key=lambda r: (r.get("id") not in batteries, r.get("transport") != "蓝牙", str(r.get("name", "")).casefold()))
+    for row in rows:
+        name = str(row.get("name", ""))
+        if not name or "logitech" in name.casefold() or "罗技" in name:
+            continue
+        explicit = row.get("kind")
+        if explicit in audio:
+            candidates = {explicit: {"name": name, "transport": row.get("transport", "")}}
+        else:
+            candidates = classify_audio_endpoints([row])
+        for kind, data in candidates.items():
+            if audio[kind].connected:
+                continue
+            battery = batteries.get(row.get("id")) if kind == "headset" else None
+            audio[kind] = DeviceReading(kind=kind, connected=True,
+                percent=battery["percent"] if battery else None,
+                name=data["name"], transport=data["transport"],
+                source="Windows HFP Battery Property" if battery else "Windows native audio",
+                detail="Windows HFP 电量属性；不提供充电状态" if battery else "Windows 已确认连接；未读取到独立电量",
+                timestamp=time.time())
+    return audio

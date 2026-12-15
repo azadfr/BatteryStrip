@@ -7,15 +7,16 @@ from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from .constants import DEVICE_LABELS, DETAIL_FONT_PX
+from .constants import DETAIL_FONT_PX
 from .models import DeviceReading
 from .winapi import Rect as WinRect, set_clickthrough_topmost
 
 
 class BatteryBubble(QWidget):
     def __init__(self):
-        flags = (Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint |
-                 Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint |
+                 Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus |
+                 Qt.WindowType.WindowTransparentForInput)
         super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -31,7 +32,7 @@ class BatteryBubble(QWidget):
 
     def show_for(self, kind: str, reading: DeviceReading, config: dict[str, Any],
                  item_rect: QRectF, cursor: tuple[int, int] | None, screen: WinRect) -> None:
-        label = DEVICE_LABELS.get(kind, kind)
+        label = reading.bubble_title()
         status = reading.status_text(enabled=True)
         lines = [f"{label} · {status}"]
         if config.get("bubble_extra_info", False):
@@ -49,8 +50,10 @@ class BatteryBubble(QWidget):
                 lines.append(f"上次读数：{stamp}")
             else:
                 lines.append("上次读数：暂无")
-        self.lines = lines
-        self._resize_to_text()
+        changed = self.lines != lines
+        if changed:
+            self.lines = lines
+            self._resize_to_text()
 
         if config.get("bubble_follow_mouse", False) and cursor:
             x = cursor[0] + 14
@@ -63,12 +66,16 @@ class BatteryBubble(QWidget):
 
         x = max(screen.left + 2, min(x, screen.right - self.width() - 2))
         y = max(screen.top + 2, min(y, screen.bottom - self.height() - 2))
-        self.move(QPoint(x, y))
+        position = QPoint(x, y)
+        if self.pos() != position:
+            self.move(position)
         if not self.isVisible():
             self.show()
-        self.raise_()
-        set_clickthrough_topmost(int(self.winId()))
-        self.update()
+            self.raise_()
+            set_clickthrough_topmost(int(self.winId()))
+            self.update()
+        elif changed:
+            self.update()
 
     def _resize_to_text(self) -> None:
         metrics = QFontMetrics(self._font)

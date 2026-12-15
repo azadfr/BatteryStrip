@@ -47,40 +47,22 @@ def _print_once() -> int:
     from battery_strip.collectors import FastCollector
     from battery_strip.config import ConfigStore
     from battery_strip.constants import DEVICE_LABELS, DEVICE_ORDER
-    from battery_strip.models import DeviceReading
+    from battery_strip.models import merge_slow_readings
     from battery_strip.snapshot import load_snapshot
-    from battery_strip.windows_battery import classify_audio_endpoints, scan_windows_pnp, windows_hfp_readings
+    from battery_strip.windows_battery import build_audio_readings, scan_current_audio
 
     store = ConfigStore()
     previous = load_snapshot()
     readings = FastCollector().collect(previous)
-    # --once is an explicit diagnostic action, so also read current Windows
-    # AudioEndpoint/HFP PnP state instead of relying solely on the last snapshot.
-    pnp_ok, audio_rows, battery_rows = scan_windows_pnp()
-    if pnp_ok:
-        audio = classify_audio_endpoints(audio_rows)
-        for kind in ("headset", "microphone"):
-            row = audio.get(kind)
-            if row:
-                readings[kind] = DeviceReading(
-                    kind=kind, connected=True, percent=None, charging=False,
-                    transport=str(row.get("transport", "")),
-                    name=str(row.get("name", "")),
-                    detail="Windows 音频端点已连接",
-                    source="Windows PnP AudioEndpoint",
-                )
-            else:
-                readings[kind] = DeviceReading(kind=kind)
-        for kind, data in windows_hfp_readings(battery_rows).items():
-            readings[kind] = DeviceReading.from_dict(kind, data)
+    pnp_ok, audio_rows, battery_rows = scan_current_audio()
+    readings = merge_slow_readings(readings, {"audio_scan_complete": True, "audio_scan_ok": pnp_ok,
+        "audio_readings": {k: v.as_dict() for k, v in build_audio_readings(audio_rows, battery_rows).items()} if pnp_ok else {}})
     if not pnp_ok:
-        print("注意：Windows PnP 查询失败；音频状态来自快照（若无快照则未知），不代表设备确实断开。")
+        print("注意：Windows 音频查询失败；连接状态未知，不显示旧电量。")
     enabled = store.data.get("enabled", {})
     for kind in DEVICE_ORDER:
         reading = readings[kind]
         status = reading.status_text(bool(enabled.get(kind, True)))
-        if enabled.get(kind, True) and not pnp_ok and kind in ("headset", "microphone") and not reading.connected:
-            status = "未知（PnP 查询失败）"
         print(f"{DEVICE_LABELS[kind]}: {status}")
     return 0
 
@@ -91,8 +73,11 @@ def _print_diagnose() -> int:
     from battery_strip.collectors import FastCollector, HidEnumerator
     from battery_strip.constants import DEVICE_LABELS, DEVICE_ORDER
     from battery_strip.snapshot import load_snapshot
-    from battery_strip.windows_battery import scan_windows_pnp
+    from battery_strip.models import merge_slow_readings
+    from battery_strip.windows_battery import build_audio_readings, scan_current_audio
 
+    import logging
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s", stream=sys.stdout)
     print(f"BatteryStrip {__version__}")
     print("=== HID inventory (selected devices) ===")
     devices = HidEnumerator(cache_seconds=0).enumerate()
@@ -122,15 +107,23 @@ def _print_diagnose() -> int:
         reading = readings[kind]
         print(f"{DEVICE_LABELS[kind]}: {reading.status_text()} | source={reading.source or '-'} | detail={reading.detail or '-'}")
 
-    print("\n=== Windows PnP / HFP battery ===")
-    ok, audio_rows, battery_rows = scan_windows_pnp()
-    print(f"PnP scan: {'OK' if ok else 'FAILED'}")
+    print("\n=== Native Windows audio / HFP battery ===")
+    import time
+    started = time.monotonic()
+    ok, audio_rows, battery_rows = scan_current_audio()
+    print(f"Native scan: {'OK' if ok else 'FAILED'} ({time.monotonic()-started:.2f}s)")
     for row in audio_rows:
-        print(f"AudioEndpoint: {row.get('name', '')} | {row.get('id', '')}")
+        print(f"Connected audio: {row.get('name', '')} | {row.get('kind', '')}")
     for row in battery_rows:
-        print(f"HFP battery: {row.get('name', '')} = {row.get('percent')}% | {row.get('id', '')}")
-    if ok and not battery_rows:
-        print("(no present Hands-Free battery property found)")
+        print(f"HFP battery: {row.get('name', '')} = {row.get('percent')}%")
+    readings = merge_slow_readings(readings, {"audio_scan_complete": True, "audio_scan_ok": ok,
+        "audio_readings": {k: v.as_dict() for k, v in build_audio_readings(audio_rows, battery_rows).items()} if ok else {}})
+    print("\n=== Final merged readings (same audio path as GUI) ===")
+    for kind in DEVICE_ORDER:
+        reading = readings[kind]
+        print(f"{DEVICE_LABELS[kind]}: {reading.status_text()} | {reading.name or '-'} | source={reading.source or '-'}")
+    if not ok:
+        print("Native audio query failed; connection unknown, old percentages suppressed.")
     return 0
 
 
@@ -224,7 +217,8 @@ def main() -> int:
     from battery_strip.snapshot import load_snapshot
 
     logger = configure_logging()
-    logger.info("starting %s", " ".join(sys.argv[1:]))
+    from battery_strip import __version__
+    logger.info("starting %s %s", __version__, " ".join(sys.argv[1:]))
     app = QApplication(sys.argv[:1])
     app.setApplicationName("电量托盘")
     app.setOrganizationName("BatteryStrip")
