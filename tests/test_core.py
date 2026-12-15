@@ -3,10 +3,19 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from battery_strip.collectors import parse_dualsense_report
+from battery_strip.atk_battery import (
+    ATK_NANO_BATTERY_QUERY,
+    parse_atk_nano_battery_reply,
+    read_atk_nano_battery,
+)
+from battery_strip.collectors import FastCollector, _classify_hid, parse_dualsense_report
 from battery_strip.config import ConfigStore, DEFAULT_CONFIG
 from battery_strip.models import DeviceReading, empty_readings, readings_from_json, readings_to_json
+from battery_strip.windows_battery import classify_audio_endpoints, windows_hfp_readings
 
 
 class ReadingTests(unittest.TestCase):
@@ -67,6 +76,151 @@ class DualSenseParserTests(unittest.TestCase):
 
     def test_invalid_report_is_not_guessed(self):
         self.assertIsNone(parse_dualsense_report(bytes([0x01, 0x00])))
+
+
+class ATKNanoTests(unittest.TestCase):
+    def test_query_is_exactly_one_64_byte_read_only_report(self):
+        self.assertEqual(len(ATK_NANO_BATTERY_QUERY), 64)
+        self.assertEqual(ATK_NANO_BATTERY_QUERY[:8], bytes.fromhex("08 7D 72 02 00 01 07 01"))
+        self.assertEqual(ATK_NANO_BATTERY_QUERY[8:], bytes(56))
+
+    def test_parse_valid_reply(self):
+        reply = bytearray(64)
+        reply[0] = 0x08
+        reply[1] = 0x72
+        reply[2] = 0x00
+        reply[5] = 0x07
+        reply[6] = 0x01
+        reply[7] = 86
+        self.assertEqual(parse_atk_nano_battery_reply(reply), 86)
+
+    def test_reject_invalid_or_unverified_reply(self):
+        reply = bytearray(64)
+        reply[0] = 0x08
+        reply[1] = 0x72
+        reply[2] = 0x00
+        reply[5] = 0x07
+        reply[6] = 0x01
+        reply[7] = 101
+        self.assertIsNone(parse_atk_nano_battery_reply(reply))
+        reply[7] = 50
+        reply[5] = 0x0F
+        self.assertIsNone(parse_atk_nano_battery_reply(reply))
+        self.assertIsNone(parse_atk_nano_battery_reply(bytes(63)))
+
+    def test_nano_receiver_keyboard_collection_is_not_a_keyboard(self):
+        base = {
+            "vendor_id": 0x373B,
+            "product_id": 0x1216,
+            "product_string": "NK mouse NANO dongle",
+        }
+        self.assertEqual(_classify_hid({**base, "usage_page": 0x01, "usage": 0x02}), "mouse")
+        self.assertIsNone(_classify_hid({**base, "usage_page": 0x01, "usage": 0x06}))
+        self.assertIsNone(_classify_hid({**base, "usage_page": 0xFF05, "usage": 0x0001}))
+
+    def test_reader_uses_only_the_exact_vendor_collection(self):
+        reply = bytearray(64)
+        reply[0], reply[1], reply[2] = 0x08, 0x72, 0x00
+        reply[5], reply[6], reply[7] = 0x07, 0x01, 91
+
+        class FakeHidDevice:
+            def __init__(self):
+                self.written = None
+                self.opened = None
+                self.closed = False
+
+            def open_path(self, path):
+                self.opened = path
+
+            def set_nonblocking(self, _value):
+                return None
+
+            def write(self, data):
+                self.written = bytes(data)
+                return len(data)
+
+            def read(self, _length, timeout_ms=0):
+                self.timeout_ms = timeout_ms
+                return list(reply)
+
+            def close(self):
+                self.closed = True
+
+        fake = FakeHidDevice()
+        fake_module = SimpleNamespace(device=lambda: fake)
+        info = {
+            "vendor_id": 0x373B, "product_id": 0x1216,
+            "usage_page": 0xFF05, "usage": 0x0001,
+            "max_input_report_length": 64, "max_output_report_length": 64,
+            "path_raw": b"hid-test-path",
+        }
+        with patch.dict(sys.modules, {"hid": fake_module}):
+            found, percent, _detail = read_atk_nano_battery([info])
+        self.assertTrue(found)
+        self.assertEqual(percent, 91)
+        self.assertEqual(fake.opened, b"hid-test-path")
+        self.assertEqual(fake.written, ATK_NANO_BATTERY_QUERY)
+        self.assertTrue(fake.closed)
+
+    def test_fast_collector_reports_nano_mouse_and_does_not_create_keyboard(self):
+        reply = bytearray(64)
+        reply[0], reply[1], reply[2] = 0x08, 0x72, 0x00
+        reply[5], reply[6], reply[7] = 0x07, 0x01, 88
+
+        class FakeHidDevice:
+            def open_path(self, _path): pass
+            def set_nonblocking(self, _value): pass
+            def write(self, data): return len(data)
+            def read(self, _length, timeout_ms=0): return list(reply)
+            def close(self): pass
+
+        class FakeEnumerator:
+            def enumerate(self):
+                return [
+                    {"vendor_id": 0x373B, "product_id": 0x1216, "usage_page": 0x01, "usage": 0x02,
+                     "product_string": "NK mouse NANO dongle", "path": "mouse-path"},
+                    {"vendor_id": 0x373B, "product_id": 0x1216, "usage_page": 0x01, "usage": 0x06,
+                     "product_string": "NK mouse NANO dongle", "path": "keyboard-path"},
+                    {"vendor_id": 0x373B, "product_id": 0x1216, "usage_page": 0xFF05, "usage": 0x0001,
+                     "max_input_report_length": 64, "max_output_report_length": 64, "path_raw": b"vendor-path"},
+                ]
+
+        with patch.dict(sys.modules, {"hid": SimpleNamespace(device=lambda: FakeHidDevice())}):
+            readings = FastCollector(hid_enumerator=FakeEnumerator()).collect()
+        self.assertEqual(readings["mouse"].percent, 88)
+        self.assertTrue(readings["mouse"].connected)
+        self.assertFalse(readings["keyboard"].connected)
+
+
+class WindowsBluetoothBatteryTests(unittest.TestCase):
+    def test_hands_free_audio_endpoint_maps_to_headset_and_microphone(self):
+        result = classify_audio_endpoints([{
+            "name": "Headset Earphone (vivo TWS 3 Hands-Free AG Audio)",
+            "id": r"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}",
+        }])
+        self.assertEqual(result["headset"]["name"], "vivo TWS 3")
+        self.assertEqual(result["microphone"]["name"], "vivo TWS 3 麦克风")
+        self.assertEqual(result["headset"]["transport"], "蓝牙")
+
+    def test_windows_media_class_names_from_hardware_inventory_are_recognized(self):
+        result = classify_audio_endpoints([
+            {"name": "vivo TWS 3 Hands-Free AG Audio", "id": r"BTHENUM\{0000111E}"},
+            {"name": "vivo TWS 3 Stereo", "id": r"BTHENUM\{0000110B}"},
+        ])
+        self.assertEqual(result["headset"]["name"], "vivo TWS 3")
+        self.assertEqual(result["microphone"]["name"], "vivo TWS 3 麦克风")
+        self.assertEqual(result["microphone"]["transport"], "蓝牙")
+
+    def test_hfp_battery_property_becomes_exact_reading(self):
+        result = windows_hfp_readings([{
+            "name": "vivo TWS 3 Hands-Free AG",
+            "id": r"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}",
+            "percent": 96,
+        }])
+        self.assertEqual(result["headset"]["percent"], 96)
+        self.assertTrue(result["headset"]["connected"])
+        self.assertEqual(result["headset"]["source"], "Windows HFP Battery Property")
+        self.assertFalse(result["headset"]["charging"])
 
 
 if __name__ == "__main__":

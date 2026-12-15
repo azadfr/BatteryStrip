@@ -11,6 +11,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--silent", action="store_true", help="静默启动，不打开设置窗口")
     parser.add_argument("--once", action="store_true", help="命令行打印六类设备当前/快照读数后退出")
     parser.add_argument("--snap", metavar="PNG", help="将当前条子渲染为 PNG 后退出")
+    parser.add_argument("--diagnose", action="store_true", help="打印 HID / Windows 蓝牙电量诊断信息后退出")
     parser.add_argument("--no-activate", action="store_true", help="已有实例时不唤起设置窗口")
     parser.add_argument("--settings", action="store_true", help="启动后打开设置窗口")
     return parser.parse_args()
@@ -44,19 +45,81 @@ def _print_once() -> int:
     from battery_strip.collectors import FastCollector
     from battery_strip.config import ConfigStore
     from battery_strip.constants import DEVICE_LABELS, DEVICE_ORDER
+    from battery_strip.models import DeviceReading
     from battery_strip.snapshot import load_snapshot
+    from battery_strip.windows_battery import classify_audio_endpoints, scan_windows_pnp, windows_hfp_readings
 
     store = ConfigStore()
     previous = load_snapshot()
     readings = FastCollector().collect(previous)
-    # The slow PnP/BLE worker owns audio endpoint state; keep the last known snapshot.
-    for kind in ("headset", "microphone"):
-        readings[kind] = previous.get(kind, readings[kind])
+    # --once is an explicit diagnostic action, so also read current Windows
+    # AudioEndpoint/HFP PnP state instead of relying solely on the last snapshot.
+    pnp_ok, audio_rows, battery_rows = scan_windows_pnp()
+    if pnp_ok:
+        audio = classify_audio_endpoints(audio_rows)
+        for kind in ("headset", "microphone"):
+            row = audio.get(kind)
+            if row:
+                readings[kind] = DeviceReading(
+                    kind=kind, connected=True, percent=None, charging=False,
+                    transport=str(row.get("transport", "")),
+                    name=str(row.get("name", "")),
+                    detail="Windows 音频端点已连接",
+                    source="Windows PnP AudioEndpoint",
+                )
+            else:
+                readings[kind] = DeviceReading(kind=kind)
+        for kind, data in windows_hfp_readings(battery_rows).items():
+            readings[kind] = DeviceReading.from_dict(kind, data)
     enabled = store.data.get("enabled", {})
     for kind in DEVICE_ORDER:
         reading = readings[kind]
         status = reading.status_text(bool(enabled.get(kind, True)))
         print(f"{DEVICE_LABELS[kind]}: {status}")
+    return 0
+
+
+def _print_diagnose() -> int:
+    from battery_strip.atk_battery import ATK_NANO_PID, ATK_NANO_VID
+    from battery_strip.collectors import FastCollector, HidEnumerator
+    from battery_strip.constants import DEVICE_LABELS, DEVICE_ORDER
+    from battery_strip.snapshot import load_snapshot
+    from battery_strip.windows_battery import scan_windows_pnp
+
+    print("=== HID inventory (selected devices) ===")
+    devices = HidEnumerator(cache_seconds=0).enumerate()
+    selected = 0
+    for item in devices:
+        try:
+            vid = int(item.get("vendor_id", 0) or 0)
+            pid = int(item.get("product_id", 0) or 0)
+            usage_page = int(item.get("usage_page", 0) or 0)
+            usage = int(item.get("usage", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        name = str(item.get("product_string", "") or item.get("manufacturer_string", ""))
+        if (vid == ATK_NANO_VID and pid == ATK_NANO_PID) or "mouse" in name.casefold() or "keyboard" in name.casefold():
+            selected += 1
+            print(f"VID:PID={vid:04X}:{pid:04X} usage={usage_page:04X}:{usage:04X} "
+                  f"in={item.get('max_input_report_length')} out={item.get('max_output_report_length')} name={name}")
+    if not selected:
+        print("(no matching HID entries)")
+
+    print("\n=== Fast collector readings ===")
+    readings = FastCollector().collect(load_snapshot())
+    for kind in DEVICE_ORDER:
+        reading = readings[kind]
+        print(f"{DEVICE_LABELS[kind]}: {reading.status_text()} | source={reading.source or '-'} | detail={reading.detail or '-'}")
+
+    print("\n=== Windows PnP / HFP battery ===")
+    ok, audio_rows, battery_rows = scan_windows_pnp()
+    print(f"PnP scan: {'OK' if ok else 'FAILED'}")
+    for row in audio_rows:
+        print(f"AudioEndpoint: {row.get('name', '')} | {row.get('id', '')}")
+    for row in battery_rows:
+        print(f"HFP battery: {row.get('name', '')} = {row.get('percent')}% | {row.get('id', '')}")
+    if ok and not battery_rows:
+        print("(no present Hands-Free battery property found)")
     return 0
 
 
@@ -99,6 +162,9 @@ def main() -> int:
     if args.once:
         _attach_parent_console()
         return _print_once()
+    if args.diagnose:
+        _attach_parent_console()
+        return _print_diagnose()
     if args.snap:
         _attach_parent_console()
         return _save_snap(args.snap)

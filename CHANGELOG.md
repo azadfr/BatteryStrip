@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.1.1 — 设备兼容性修复（待 Windows 实机验证）
+
+- 为 NK mouse NANO 接收器 `373B:1216` 增加严格匹配 `FF05:0001` / 64 字节输入输出报告的 ATK BITMOUSE 只读电量查询。
+- 对 NK mouse NANO 复合 HID 设备进行接口分类，忽略其辅助键盘集合，避免将鼠标接收器误判为实体键盘。
+- 增加 Windows Hands-Free AG/HF HFP 电量属性读取，覆盖 Windows 已能显示电量、但不暴露标准 BLE Battery Service 的蓝牙耳机。
+- 改进 TWS / Hands-Free AudioEndpoint / MEDIA 类设备的耳机与麦克风识别。
+- `--once` 增加当前 Windows HFP 电量读取；新增 `--diagnose` 输出 HID / PnP 诊断信息。
+- 增加 ATK HID 回复解析、接收器接口分类和 Windows HFP 属性映射测试。
+- 所有新硬件读取仍需在用户的 Windows 10 实机上确认；本版本源码测试不等于鼠标协议已在该台设备实测成功。
+
 ## 0.1.0 — 2026-12-14
 
 - 初始 Windows 10 / PySide6 实现。

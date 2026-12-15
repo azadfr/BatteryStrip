@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import re
 import sys
 import threading
@@ -8,8 +9,11 @@ import time
 import zlib
 from typing import Any
 
+from .atk_battery import ATK_NANO_PID, ATK_NANO_VID, read_atk_nano_battery
 from .constants import DEVICE_ORDER
 from .models import DeviceReading, empty_readings
+
+LOGGER = logging.getLogger("battery_strip")
 
 LOGITECH_VID = 0x046D
 SONY_VID = 0x054C
@@ -106,12 +110,14 @@ class HidEnumerator:
                 import hid  # hidapi package
                 for item in hid.enumerate():
                     normalized = dict(item)
+                    normalized["path_raw"] = item.get("path", "")
                     normalized["path"] = _safe_text(item.get("path", ""))
                     normalized["product_string"] = _safe_text(item.get("product_string", ""))
                     normalized["manufacturer_string"] = _safe_text(item.get("manufacturer_string", ""))
                     devices.append(normalized)
             except Exception:
                 # HID library is optional at runtime; BLE/XInput can still work.
+                LOGGER.exception("HID enumeration failed")
                 devices = []
             self._cached = devices
             self._expires = now + self.cache_seconds
@@ -129,6 +135,14 @@ def _classify_hid(device: dict[str, Any]) -> str | None:
     except (TypeError, ValueError):
         vid = pid = usage_page = usage = 0
     name = _device_name(device).lower()
+
+    # The NK mouse NANO receiver is a composite HID device. Its MI_02 keyboard
+    # collection is an auxiliary interface, not a physical keyboard. Only its
+    # standard mouse collection is assigned to the mouse slot; the dedicated
+    # FF05:0001 collection is handled by read_atk_nano_battery().
+    if vid == ATK_NANO_VID and pid == ATK_NANO_PID:
+        return "mouse" if usage_page == 0x01 and usage == 0x02 else None
+
     if vid == SONY_VID and (pid in SONY_DUALSENSE_PIDS or "dualsense" in name or "wireless controller" in name):
         return "ds5"
     if usage_page == 0x01 and usage == 0x02:
@@ -294,6 +308,28 @@ class FastCollector:
                 source=old.source if same and old.source == "BLE Battery Service" else "HID",
                 timestamp=old.timestamp if same and old.timestamp else now,
                 estimated=old.estimated if same else False,
+            )
+
+        # Dedicated ATK BITMOUSE read for the exact NK mouse NANO receiver.
+        # The reader sends only the documented read-only battery command, and
+        # only after validating the unique FF05:0001 / 64-byte HID collection.
+        atk_found, atk_percent, atk_detail = read_atk_nano_battery(devices)
+        if atk_found:
+            old = previous.get("mouse", DeviceReading("mouse"))
+            name = "ATK/VXE NK 鼠标"
+            same = bool(old.connected and old.name and old.name.casefold() in {
+                name.casefold(), "nk mouse nano dongle",
+            })
+            result["mouse"] = DeviceReading(
+                kind="mouse", connected=True,
+                percent=atk_percent if atk_percent is not None else (old.percent if same else None),
+                charging=False,
+                transport="USB",
+                name=name,
+                detail=atk_detail if atk_percent is not None or not same else (old.detail or atk_detail),
+                source="ATK BITMOUSE" if atk_percent is not None else (old.source if same and old.percent is not None else "ATK BITMOUSE"),
+                timestamp=now if atk_percent is not None else (old.timestamp if same else 0.0),
+                estimated=False,
             )
 
         ds_rows = candidates["ds5"]

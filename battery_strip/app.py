@@ -271,10 +271,26 @@ class BatteryStripController(QObject):
                         continue
                     self.readings[kind] = DeviceReading(kind=kind)
 
+        # Prefer Windows' HFP battery property when it exists. The property is
+        # attached to the Hands-Free AG PnP node (not the AudioEndpoint node),
+        # and is the same value Windows Settings displays for many classic-BT
+        # headsets. It is read-only and does not imply charging state.
+        windows_battery = result.get("windows_battery", {}) or {}
+        for kind, data in windows_battery.items():
+            if kind not in ("headset", "microphone") or not isinstance(data, dict):
+                continue
+            reading = DeviceReading.from_dict(kind, data)
+            if reading.connected and reading.percent is not None:
+                self.readings[kind] = reading
+
         for kind, data in ble.items():
             if kind not in DEVICE_ORDER or not isinstance(data, dict):
                 continue
             old = self.readings.get(kind, DeviceReading(kind))
+            # Do not replace a fresh Windows HFP value with a BLE result for
+            # the same headset; HFP is the known working source for vivo TWS 3.
+            if kind == "headset" and old.source == "Windows HFP Battery Property" and old.connected:
+                continue
             self.readings[kind] = DeviceReading.from_dict(kind, data)
             if old.connected and not self.readings[kind].name:
                 self.readings[kind].name = old.name

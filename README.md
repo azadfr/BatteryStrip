@@ -31,10 +31,10 @@
 
 | 设备 | 连接状态 | 电量来源 | 说明 |
 |---|---|---|---|
-| 鼠标 / 键盘 | HID 枚举 | 标准 BLE Battery Service（0x180F / 0x2A19） | 有线设备显示 USB；没有标准电量服务时显示电量未知，不猜测厂商私有协议。 |
+| 鼠标 / 键盘 | HID 枚举 | 标准 BLE Battery Service（0x180F / 0x2A19）；已验证型号的只读厂商 HID 电量查询 | NK mouse NANO `373B:1216` 仅在唯一 `FF05:0001`、输入/输出报告均为 64 字节时使用 ATK BITMOUSE 电量查询；其他未知设备不发送厂商命令。鼠标接收器的辅助键盘接口不会被误判为独立键盘。 |
 | Xbox | XInput | XInput 电池等级 | XInput 只返回 EMPTY / LOW / MEDIUM / FULL 四档范围，不是精确百分比；条子用区间中点显示 `≈`，补充说明会注明估算。USB 有线控制器显示 USB。 |
 | DS5 | Sony DualSense HID | 输入报告状态字节 | 使用只读 HID 输入报告；按设备报告的 10% 档位中点换算并标记 `≈`。蓝牙 HID 访问受驱动/其他程序占用情况影响。 |
-| 耳机 / 麦克风 | Windows AudioEndpoint PnP | 标准 BLE Battery Service（如设备提供） | 耳机和麦克风端点独立识别；传统蓝牙音频若不暴露标准电池服务，只显示连接状态/电量未知。 |
+| 耳机 / 麦克风 | Windows AudioEndpoint / MEDIA / PnP | Windows Hands-Free HFP 电量属性 `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`；标准 BLE Battery Service 作为补充 | HFP 电量属性位于 Hands-Free AG/HF PnP 节点，不一定在主蓝牙节点或 AudioEndpoint 上。此属性不提供充电状态。TWS / Hands-Free Audio 端点可分别识别耳机和麦克风。 |
 
 **明确不支持**：罗技设备；耳机音效模式读取；任何依赖厂商私有/独占通道的假电量实现。不会添加音效模式开关，也不会把耳机模式写成可读状态。
 
@@ -57,8 +57,11 @@
 # 静默启动
 BatteryStrip.exe --silent
 
-# 打印六类读数并退出（慢速 PnP/BLE 读数使用上次快照）
+# 打印六类读数并退出（包括当前 Windows HFP 电量属性）
 BatteryStrip.exe --once
+
+# 输出 HID 接口与 Windows HFP 电量诊断信息
+BatteryStrip.exe --diagnose
 
 # 将当前快照绘制为透明 PNG
 BatteryStrip.exe --snap .\strip.png
@@ -70,7 +73,7 @@ BatteryStrip.exe --no-activate
 BatteryStrip.exe --settings
 ```
 
-`--once` 输出六类状态；若需要新鲜的耳机/麦克风/BLE 数据，先让常驻程序完成一次后台慢速扫描。
+`--once` 输出六类状态；它会执行快速 HID/XInput 读取，并额外查询 Windows AudioEndpoint/HFP PnP 属性。标准 BLE GATT 仍由常驻程序的慢速后台 worker 负责。`--diagnose` 输出 HID VID/PID、Usage Page/Usage、报告长度和 Windows HFP 电量节点，适合反馈硬件兼容性问题。
 
 ## 本地构建 Windows EXE
 
@@ -107,6 +110,8 @@ last_devices.json
 - 主刷新时钟为 500ms，仅用于检查全屏/空闲状态和是否到刷新周期；采集间隔按设置值执行。
 - HID 枚举缓存 2 秒；Xbox XInput 与 HID 快速读取在独立快速 worker 中。
 - PnP PowerShell 查询和 BLE 扫描/GATT 读取位于另一个后台 worker。主线程不等待该 worker。
+- NK mouse NANO `373B:1216` 的 ATK BITMOUSE 查询仅针对唯一 `FF05:0001`、64 字节输入/输出集合发送只读电量命令；不发送 DPI、灯光、配对、设置、复位或固件命令。鼠标休眠或接口被其他程序占用时可能暂时没有新回复。
+- Windows HFP 电量属性在后台 PnP worker 中读取；`--once` / `--diagnose` 是用户主动调用的命令行诊断模式。
 - 快照先画保证启动时有上次读数；新设备第一次慢速 GATT 读取可能超过 2 秒，不能对所有蓝牙设备承诺 2 秒内齐全。
 - 0.2% CPU、60–70MB 内存和 600ms 首次显示是目标值，不是当前 Linux 环境下的实测数据。需要在目标 Windows 机器上用任务管理器/Process Explorer 验收；onefile 启动时间尤其受磁盘和杀毒软件影响。
 

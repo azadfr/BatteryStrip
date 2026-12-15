@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
-import os
-import subprocess
 import sys
 import time
 from typing import Any
@@ -12,6 +10,9 @@ from typing import Any
 from PySide6.QtCore import QThread, Signal
 
 from .constants import BATTERY_LEVEL_UUID
+from .windows_battery import classify_audio_endpoints, scan_windows_pnp, windows_hfp_readings
+
+LOGGER = logging.getLogger("battery_strip")
 
 
 def _classify_ble_name(name: str) -> list[str]:
@@ -21,41 +22,19 @@ def _classify_ble_name(name: str) -> list[str]:
         result.append("mouse")
     if any(word in text for word in ("keyboard", "键盘")):
         result.append("keyboard")
-    if any(word in text for word in ("headset", "headphone", "earbud", "earphone", "buds", "耳机")):
+    if any(word in text for word in ("headset", "headphone", "earbud", "earphone", "buds", "tws", "耳机")):
         result.append("headset")
     if any(word in text for word in ("microphone", "mic", "麦克风")):
         result.append("microphone")
     return result
 
 
-def _run_pnp_audio_scan() -> tuple[bool, list[dict[str, str]]]:
-    if sys.platform != "win32":
-        return False, []
-    script = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-$items = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object { $_.Status -eq 'OK' } |
-  Select-Object @{Name='name';Expression={$_.FriendlyName}}, @{Name='id';Expression={$_.InstanceId}})
-ConvertTo-Json -InputObject $items -Compress
-"""
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
-            creationflags=flags, check=False,
-        )
-        if proc.returncode != 0:
-            return False, []
-        raw = json.loads(proc.stdout.strip() or "[]")
-        if isinstance(raw, dict):
-            raw = [raw]
-        rows = []
-        for item in raw if isinstance(raw, list) else []:
-            if isinstance(item, dict) and item.get("name"):
-                rows.append({"name": str(item.get("name", "")), "id": str(item.get("id", ""))})
-        return True, rows
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        return False, []
+def _run_pnp_audio_scan() -> tuple[bool, dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
+    """Read AudioEndpoint presence plus the Windows HFP battery property."""
+    ok, audio_rows, battery_rows = scan_windows_pnp()
+    if not ok:
+        return False, {}, {}
+    return True, classify_audio_endpoints(audio_rows), windows_hfp_readings(battery_rows)
 
 
 async def _scan_ble(should_stop=lambda: False) -> dict[str, dict[str, Any]]:
@@ -123,23 +102,17 @@ class SlowDiscoveryWorker(QThread):
 
     def run(self) -> None:
         def pnp_task() -> None:
-            audio_ok, audio_rows = _run_pnp_audio_scan()
-            audio: dict[str, dict[str, str]] = {}
-            for row in audio_rows:
-                name = row.get("name", "")
-                if "logitech" in name.casefold() or "罗技" in name:
-                    continue
-                identity = row.get("id", "")
-                text = f"{name} {identity}".casefold()
-                is_bluetooth = "bth" in text or "bluetooth" in text
-                transport = "蓝牙" if is_bluetooth else ("USB" if "usb" in text else "")
-                if any(word in text for word in ("headphone", "headset", "earphone", "earbud", "耳机", "buds")):
-                    audio.setdefault("headset", {"name": name, "transport": transport})
-                    if any(word in text for word in ("headset", "earbud", "earphone", "耳机", "buds")):
-                        audio.setdefault("microphone", {"name": name, "transport": transport})
-                if any(word in text for word in ("microphone", "microphone array", "mic ", "麦克风")):
-                    audio.setdefault("microphone", {"name": name, "transport": transport})
-            self.result_ready.emit({"audio_scan_ok": audio_ok, "audio": audio, "ble": {}})
+            try:
+                audio_ok, audio, windows_battery = _run_pnp_audio_scan()
+                self.result_ready.emit({
+                    "audio_scan_ok": audio_ok,
+                    "audio": audio,
+                    "windows_battery": windows_battery,
+                    "ble": {},
+                })
+            except Exception:
+                LOGGER.exception("Windows PnP/audio battery scan failed")
+                self.result_ready.emit({"audio_scan_ok": False, "audio": {}, "windows_battery": {}, "ble": {}})
 
         # PnP and BLE run independently. The AudioEndpoint result is published
         # as soon as PowerShell finishes; the GUI never waits for the BLE scan.
@@ -150,8 +123,9 @@ class SlowDiscoveryWorker(QThread):
             try:
                 ble_rows = asyncio.run(_scan_ble(self.isInterruptionRequested))
             except Exception:
+                LOGGER.exception("BLE discovery failed")
                 ble_rows = {}
-            self.result_ready.emit({"audio_scan_ok": False, "audio": {}, "ble": ble_rows})
+            self.result_ready.emit({"audio_scan_ok": False, "audio": {}, "windows_battery": {}, "ble": ble_rows})
             try:
                 pnp_future.result(timeout=6)
             except Exception:

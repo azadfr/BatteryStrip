@@ -8,6 +8,7 @@ README.md
 assets/app.ico
 battery_strip/__init__.py
 battery_strip/app.py
+battery_strip/atk_battery.py
 battery_strip/autostart.py
 battery_strip/bubble.py
 battery_strip/collectors.py
@@ -23,6 +24,7 @@ battery_strip/settings.py
 battery_strip/single_instance.py
 battery_strip/slow_worker.py
 battery_strip/snapshot.py
+battery_strip/windows_battery.py
 battery_strip/winapi.py
 build_windows.ps1
 config.default.json
@@ -34,3 +36,4 @@ requirements-build.txt
 requirements.txt
 tests/test_core.py
 使用说明.md
+v0.1.1修复说明.md
