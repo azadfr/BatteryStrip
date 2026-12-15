@@ -29,9 +29,9 @@ def _classify_ble_name(name: str) -> list[str]:
     return result
 
 
-def _run_pnp_audio_scan() -> tuple[bool, dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
+def _run_pnp_audio_scan(should_stop=None) -> tuple[bool, dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
     """Read AudioEndpoint presence plus the Windows HFP battery property."""
-    ok, audio_rows, battery_rows = scan_windows_pnp()
+    ok, audio_rows, battery_rows = scan_windows_pnp(should_stop)
     if not ok:
         return False, {}, {}
     return True, classify_audio_endpoints(audio_rows), windows_hfp_readings(battery_rows)
@@ -103,7 +103,7 @@ class SlowDiscoveryWorker(QThread):
     def run(self) -> None:
         def pnp_task() -> None:
             try:
-                audio_ok, audio, windows_battery = _run_pnp_audio_scan()
+                audio_ok, audio, windows_battery = _run_pnp_audio_scan(self.isInterruptionRequested)
                 self.result_ready.emit({
                     "audio_scan_ok": audio_ok,
                     "audio": audio,
@@ -127,6 +127,6 @@ class SlowDiscoveryWorker(QThread):
                 ble_rows = {}
             self.result_ready.emit({"audio_scan_ok": False, "audio": {}, "windows_battery": {}, "ble": ble_rows})
             try:
-                pnp_future.result(timeout=6)
+                pnp_future.result()
             except Exception:
                 pass

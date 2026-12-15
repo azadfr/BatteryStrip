@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 LOGGER = logging.getLogger("battery_strip")
+PNP_TIMEOUT_SECONDS = 30
 WINDOWS_HFP_BATTERY_KEY = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"
 
 
@@ -20,7 +21,7 @@ def _as_rows(value: Any) -> list[dict[str, Any]]:
     return []
 
 
-def scan_windows_pnp() -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
+def scan_windows_pnp(should_stop=None) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
     """Read present Windows audio endpoints and HFP battery PnP properties.
 
     Windows stores classic-Bluetooth/HFP battery percentage on the Hands-Free
@@ -32,19 +33,16 @@ def scan_windows_pnp() -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]
         return False, [], []
 
     script = r"""
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 try {
   $utf8 = [System.Text.UTF8Encoding]::new($false)
   [Console]::OutputEncoding = $utf8
   $OutputEncoding = $utf8
 } catch {}
-$audio = @(
-  Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object { $_.Status -eq 'OK' } |
-    ForEach-Object { [pscustomobject]@{ name=[string]$_.FriendlyName; id=[string]$_.InstanceId; class=[string]$_.Class } }
-  Get-PnpDevice -Class MEDIA -PresentOnly | Where-Object { $_.Status -eq 'OK' } |
-    ForEach-Object { [pscustomobject]@{ name=[string]$_.FriendlyName; id=[string]$_.InstanceId; class=[string]$_.Class } }
-)
-$battery = @(Get-PnpDevice -PresentOnly | Where-Object {
+$devices = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.Status -eq 'OK' })
+$audio = @($devices | Where-Object { $_.Class -in @('AudioEndpoint','MEDIA') } |
+    ForEach-Object { [pscustomobject]@{ name=[string]$_.FriendlyName; id=[string]$_.InstanceId; class=[string]$_.Class } })
+$battery = @($devices | Where-Object {
     $_.Status -eq 'OK' -and $_.FriendlyName -match '(?i)Hands.?Free' -and $_.InstanceId -like 'BTHENUM*'
   } | ForEach-Object {
     $p = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue
@@ -61,11 +59,36 @@ $battery = @(Get-PnpDevice -PresentOnly | Where-Object {
 """
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=5, creationflags=flags, check=False,
-        )
+        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
+        options = dict(text=True, encoding="utf-8", errors="replace", creationflags=flags)
+        if should_stop is None:
+            proc = subprocess.run(command, capture_output=True, timeout=PNP_TIMEOUT_SECONDS, check=False, **options)
+        else:
+            if should_stop():
+                return False, [], []
+            # Cancel the isolated PowerShell child when the overlay is paused
+            # or shut down. A long timeout must not delay GUI shutdown.
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as child:
+                deadline = time.monotonic() + PNP_TIMEOUT_SECONDS
+                try:
+                    while True:
+                        if should_stop():
+                            child.kill()
+                            child.communicate()
+                            return False, [], []
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(command, PNP_TIMEOUT_SECONDS)
+                        try:
+                            stdout, stderr = child.communicate(timeout=min(0.25, remaining))
+                            proc = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate()
         if proc.returncode != 0:
             LOGGER.warning("Windows PnP scan failed with exit code %s: %s", proc.returncode, proc.stderr.strip()[:500])
             return False, [], []
@@ -86,7 +109,10 @@ $battery = @(Get-PnpDevice -PresentOnly | Where-Object {
                     "percent": percent,
                 })
         return True, audio_rows, battery_rows
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+    except subprocess.TimeoutExpired:
+        LOGGER.warning("Windows PnP scan timed out after %s seconds; current connection state unknown", PNP_TIMEOUT_SECONDS)
+        return False, [], []
+    except (OSError, json.JSONDecodeError) as exc:
         LOGGER.warning("Windows PnP scan unavailable: %s", exc)
         return False, [], []
 

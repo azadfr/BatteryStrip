@@ -298,11 +298,12 @@ class FastCollector:
             path = _safe_text(device.get("path", ""))
             old = previous.get(kind, DeviceReading(kind))
             same = _same_device(old, name)
+            is_nano = (device.get("vendor_id"), device.get("product_id")) == (ATK_NANO_VID, ATK_NANO_PID)
             result[kind] = DeviceReading(
                 kind=kind, connected=True,
                 percent=old.percent if same else None,
                 charging=old.charging if same else False,
-                transport=_transport_from_path(path) or (old.transport if same else ""),
+                transport="无线接收器" if is_nano else (_transport_from_path(path) or (old.transport if same else "")),
                 name=name,
                 detail=old.detail if same else "",
                 source=old.source if same and old.source == "BLE Battery Service" else "HID",
@@ -324,7 +325,7 @@ class FastCollector:
                 kind="mouse", connected=True,
                 percent=atk_percent if atk_percent is not None else (old.percent if same else None),
                 charging=False,
-                transport="USB",
+                transport="无线接收器",
                 name=name,
                 detail=atk_detail if atk_percent is not None or not same else (old.detail or atk_detail),
                 source="ATK BITMOUSE" if atk_percent is not None else (old.source if same and old.percent is not None else "ATK BITMOUSE"),

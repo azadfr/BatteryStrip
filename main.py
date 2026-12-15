@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import os
 import sys
 from pathlib import Path
@@ -71,21 +73,27 @@ def _print_once() -> int:
                 readings[kind] = DeviceReading(kind=kind)
         for kind, data in windows_hfp_readings(battery_rows).items():
             readings[kind] = DeviceReading.from_dict(kind, data)
+    if not pnp_ok:
+        print("注意：Windows PnP 查询失败；音频状态来自快照（若无快照则未知），不代表设备确实断开。")
     enabled = store.data.get("enabled", {})
     for kind in DEVICE_ORDER:
         reading = readings[kind]
         status = reading.status_text(bool(enabled.get(kind, True)))
+        if enabled.get(kind, True) and not pnp_ok and kind in ("headset", "microphone") and not reading.connected:
+            status = "未知（PnP 查询失败）"
         print(f"{DEVICE_LABELS[kind]}: {status}")
     return 0
 
 
 def _print_diagnose() -> int:
-    from battery_strip.atk_battery import ATK_NANO_PID, ATK_NANO_VID
+    from battery_strip import __version__
+    from battery_strip.atk_battery import ATK_NANO_PID, ATK_NANO_VID, ATK_NANO_USAGE_PAGE, ATK_NANO_USAGE, get_report_lengths
     from battery_strip.collectors import FastCollector, HidEnumerator
     from battery_strip.constants import DEVICE_LABELS, DEVICE_ORDER
     from battery_strip.snapshot import load_snapshot
     from battery_strip.windows_battery import scan_windows_pnp
 
+    print(f"BatteryStrip {__version__}")
     print("=== HID inventory (selected devices) ===")
     devices = HidEnumerator(cache_seconds=0).enumerate()
     selected = 0
@@ -100,8 +108,11 @@ def _print_diagnose() -> int:
         name = str(item.get("product_string", "") or item.get("manufacturer_string", ""))
         if (vid == ATK_NANO_VID and pid == ATK_NANO_PID) or "mouse" in name.casefold() or "keyboard" in name.casefold():
             selected += 1
+            lengths = (item.get("max_input_report_length"), item.get("max_output_report_length"))
+            if (vid, pid, usage_page, usage) == (ATK_NANO_VID, ATK_NANO_PID, ATK_NANO_USAGE_PAGE, ATK_NANO_USAGE):
+                lengths = get_report_lengths(item)
             print(f"VID:PID={vid:04X}:{pid:04X} usage={usage_page:04X}:{usage:04X} "
-                  f"in={item.get('max_input_report_length')} out={item.get('max_output_report_length')} name={name}")
+                  f"in={lengths[0]} out={lengths[1]} name={name}")
     if not selected:
         print("(no matching HID entries)")
 
@@ -164,7 +175,25 @@ def main() -> int:
         return _print_once()
     if args.diagnose:
         _attach_parent_console()
-        return _print_diagnose()
+        # GUI-subsystem EXEs can return the PowerShell prompt before finishing.
+        # Keep an independent UTF-8 diagnostic file in the EXE directory.
+        buf = io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                code = _print_diagnose()
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                code = 1
+        text = buf.getvalue()
+        output_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+        try:
+            (output_dir / "diagnose.txt").write_text(text, encoding="utf-8")
+        except OSError as exc:
+            print(f"诊断文件写入失败：{exc}", file=sys.stderr)
+        print(text, end="")
+        return code
     if args.snap:
         _attach_parent_console()
         return _save_snap(args.snap)

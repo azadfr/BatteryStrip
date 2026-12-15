@@ -11,11 +11,12 @@ from battery_strip.atk_battery import (
     ATK_NANO_BATTERY_QUERY,
     parse_atk_nano_battery_reply,
     read_atk_nano_battery,
+    get_report_lengths,
 )
 from battery_strip.collectors import FastCollector, _classify_hid, parse_dualsense_report
 from battery_strip.config import ConfigStore, DEFAULT_CONFIG
 from battery_strip.models import DeviceReading, empty_readings, readings_from_json, readings_to_json
-from battery_strip.windows_battery import classify_audio_endpoints, windows_hfp_readings
+from battery_strip.windows_battery import classify_audio_endpoints, windows_hfp_readings, scan_windows_pnp, PNP_TIMEOUT_SECONDS
 
 
 class ReadingTests(unittest.TestCase):
@@ -221,6 +222,48 @@ class WindowsBluetoothBatteryTests(unittest.TestCase):
         self.assertTrue(result["headset"]["connected"])
         self.assertEqual(result["headset"]["source"], "Windows HFP Battery Property")
         self.assertFalse(result["headset"]["charging"])
+
+
+
+class DiagnosticRegressionTests(unittest.TestCase):
+    def test_missing_hid_lengths_use_native_caps(self):
+        info = {"vendor_id": 0x373B, "product_id": 0x1216, "usage_page": 0xFF05, "usage": 1}
+        with patch("battery_strip.atk_battery.native_report_lengths", return_value=(64, 64)) as native:
+            self.assertEqual(get_report_lengths(info), (64, 64))
+            native.assert_called_once_with(info)
+
+    def test_invalid_native_lengths_never_write(self):
+        info = {"vendor_id": 0x373B, "product_id": 0x1216, "usage_page": 0xFF05, "usage": 1}
+        with patch("battery_strip.atk_battery.native_report_lengths", return_value=(65, 64)):
+            with patch.dict(sys.modules, {"hid": SimpleNamespace(device=lambda: self.fail("must not open HID"))}):
+                found, percent, detail = read_atk_nano_battery([info])
+        self.assertTrue(found)
+        self.assertIsNone(percent)
+        self.assertIn("65", detail)
+
+    def test_pnp_scans_once_with_relaxed_timeout(self):
+        payload = {"audio": [{"name": "vivo TWS 3 Stereo", "id": "BTHENUM"}],
+                   "battery": [{"name": "vivo TWS 3 Hands-Free AG", "id": "BTHENUM", "percent": 96}]}
+        with patch("battery_strip.windows_battery.sys.platform", "win32"):
+            with patch("battery_strip.windows_battery.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")) as run:
+                ok, audio, battery = scan_windows_pnp()
+        self.assertTrue(ok)
+        self.assertEqual(battery[0]["percent"], 96)
+        self.assertEqual(run.call_args.kwargs["timeout"], PNP_TIMEOUT_SECONDS)
+        self.assertGreater(PNP_TIMEOUT_SECONDS, 5)
+        self.assertEqual(run.call_args.args[0][-1].count("Get-PnpDevice -PresentOnly"), 1)
+
+    def test_cancelled_pnp_does_not_spawn_a_process(self):
+        with patch("battery_strip.windows_battery.sys.platform", "win32"):
+            with patch("battery_strip.windows_battery.subprocess.Popen") as popen:
+                self.assertEqual(scan_windows_pnp(lambda: True), (False, [], []))
+                popen.assert_not_called()
+
+    def test_timeout_is_not_success(self):
+        import subprocess
+        with patch("battery_strip.windows_battery.sys.platform", "win32"):
+            with patch("battery_strip.windows_battery.subprocess.run", side_effect=subprocess.TimeoutExpired(["powershell"], 30)):
+                self.assertEqual(scan_windows_pnp(), (False, [], []))
 
 
 if __name__ == "__main__":

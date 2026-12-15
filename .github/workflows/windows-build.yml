@@ -25,9 +25,15 @@ jobs:
       - name: Build both Windows packages
         shell: pwsh
         run: .\build_windows.ps1
-      - name: Upload release packages
+      - name: Upload onedir package
         uses: actions/upload-artifact@v4
         with:
-          name: BatteryStrip-Windows-x64
-          path: release/*.zip
+          name: BatteryStrip-onedir-Windows-x64
+          path: release/BatteryStrip-onedir.zip
+          if-no-files-found: error
+      - name: Upload onefile package
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryStrip-onefile-Windows-x64
+          path: release/BatteryStrip-onefile.zip
           if-no-files-found: error

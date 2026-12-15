@@ -1,5 +1,14 @@
 # 更新日志
 
+## 0.1.2 — 实机诊断修复（待 Windows 验证）
+
+- 通过 Windows HidD_GetPreparsedData / HidP_GetCaps 获取 NK 接收器真实报告长度；保留精确接口匹配和 64 字节校验。
+- PnP 从三次枚举改为一次，后台 PowerShell 超时放宽至 30 秒；超时仅记简短日志。
+- NK 鼠标连接方式标为无线接收器，不再把无电量读数误显示为有线 USB。
+- --diagnose 增加版本、实际报告长度并保存 UTF-8 diagnose.txt；--once 在 PnP 失败时明确提示快照状态。
+- Actions 分开上传两种构建产物，便于只下载 onedir 测试版。
+- 仍需确认 Windows HID 报告长度、鼠标回复、实际耳机电量和性能；未验证充电状态。
+
 ## 0.1.1 — 设备兼容性修复（待 Windows 实机验证）
 
 - 为 NK mouse NANO 接收器 `373B:1216` 增加严格匹配 `FF05:0001` / 64 字节输入输出报告的 ATK BITMOUSE 只读电量查询。
